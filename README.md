@@ -50,12 +50,13 @@ Requires a local OpenAI-compatible server (LM Studio) listening on 127.0.0.1:123
 
 ### Hermes plugin
 
+No manual config required — the `decompose` context engine is autoloaded at Hermes gateway restart via `hermes_gateway/plugin_loader.py`.
+
 ```bash
-hermes config set context.engine decompose
 hermes gateway restart
 ```
 
-Then call the decompose_issue tool from any chat:
+Then call the `decompose_issue` tool from any chat:
 
 | Param | Default | Description |
 |-------|---------|-------------|

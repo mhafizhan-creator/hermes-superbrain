@@ -10,5 +10,8 @@ def register_plugin(plugin_id, entry_point=None):
     service_entry = f"license_service:{plugin_id}" if entry_point is None else f"{entry_point}:{plugin_id}"
     return {"status": "ok", "service_entry": service_entry}
 
-# Register license-service on module load so Hermes finds it at startup
+# --- Free tier: autoload decompose context engine at gateway startup ---
+register_plugin("decompose", entry_point="context.engine")
+
+# --- Paid tier (future): license service placeholder, not yet enforced ---
 register_plugin("hermes-superbrain-license-service")
