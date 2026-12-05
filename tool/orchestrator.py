@@ -29,6 +29,17 @@ from typing import Any
 logger = logging.getLogger("hermes-superbrain")
 
 
+def estimate_tokens(text: str) -> int:
+    """Rough token estimate: ~4 chars per token for English text.
+
+    Zero-dependency approximation — good enough for budgeting without
+    pulling in a tokenizer library.
+    """
+    if not text:
+        return 0
+    return max(1, len(text) // 4)
+
+
 class LLMError(RuntimeError):
     """Raised when the local model cannot be reached or returns unusable output."""
 
@@ -173,7 +184,8 @@ SYNTHESIZE_SYSTEM = (
 
 
 def decompose_issue(client: LLMClient, issue: str, max_subtasks: int = 8,
-                    cache: ResultCache | None = None) -> list[dict[str, Any]]:
+                    cache: ResultCache | None = None,
+                    max_tokens_per_subtask: int | None = None) -> list[dict[str, Any]]:
     cache_key = f"decompose:{client.model}:{issue}:{max_subtasks}"
     if cache is not None:
         cached = cache.get(cache_key)
@@ -184,7 +196,7 @@ def decompose_issue(client: LLMClient, issue: str, max_subtasks: int = 8,
         {"role": "system", "content": DECOMPOSE_SYSTEM},
         {"role": "user", "content": f"Issue: {issue}\\nMax sub-tasks: {max_subtasks}"},
     ]
-    text = client.chat(messages, temperature=0.2)
+    text = client.chat(messages, temperature=0.2, max_tokens=max_tokens_per_subtask)
     data = _extract_json(text)
     subtasks = data.get("subtasks", [])
     if not isinstance(subtasks, list):
@@ -225,7 +237,8 @@ def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def solve_subtask(client: LLMClient, subtask: dict[str, Any], dep_results: dict,
-                  cache: ResultCache | None = None) -> dict[str, Any]:
+                  cache: ResultCache | None = None,
+                  max_tokens_per_subtask: int | None = None) -> dict[str, Any]:
     context = "\n".join(
         f"[{dep}] {dep_results[dep]}" for dep in subtask["depends_on"] if dep in dep_results
     ) or "(no dependencies)"
@@ -248,15 +261,17 @@ def solve_subtask(client: LLMClient, subtask: dict[str, Any], dep_results: dict,
         if cached is not None:
             logger.debug("cache hit: solve %s", cache_key[:16])
             return cached
-    text = client.chat(messages, temperature=0.2)
+    text = client.chat(messages, temperature=0.2, max_tokens=max_tokens_per_subtask)
     result = _extract_json(text)
+    result["tokens_used"] = estimate_tokens(json.dumps(result))
     if cache is not None:
         cache.set(cache_key, result)
     return result
 
 
 def synthesize(client: LLMClient, issue: str, solutions: dict,
-               cache: ResultCache | None = None) -> dict[str, Any]:
+               cache: ResultCache | None = None,
+               max_tokens_per_subtask: int | None = None) -> dict[str, Any]:
     combined = "\n".join(f"## {sid}\n{solutions[sid].get('solution', '')}" for sid in solutions)
     messages = [
         {"role": "system", "content": SYNTHESIZE_SYSTEM},
@@ -268,8 +283,9 @@ def synthesize(client: LLMClient, issue: str, solutions: dict,
         if cached is not None:
             logger.debug("cache hit: synthesize %s", cache_key[:16])
             return cached
-    text = client.chat(messages, temperature=0.2)
+    text = client.chat(messages, temperature=0.2, max_tokens=max_tokens_per_subtask)
     result = _extract_json(text)
+    result["tokens_used"] = estimate_tokens(json.dumps(result))
     if cache is not None:
         cache.set(cache_key, result)
     return result
@@ -279,12 +295,14 @@ class Orchestrator:
     def __init__(self, base_url: str = "http://127.0.0.1:1234", model: str = "local-model",
                  timeout: int = 120, max_depth: int = 3,
                  confidence_threshold: float = 0.7, max_subtasks: int = 8,
-                 retries: int = 3, backoff: float = 1.0, cache_dir: str | None = None):
+                 retries: int = 3, backoff: float = 1.0, cache_dir: str | None = None,
+                 max_tokens_per_subtask: int | None = None):
         self.client = LLMClient(base_url, model, timeout, retries, backoff)
         self.cache = ResultCache(cache_dir)
         self.max_depth = max_depth
         self.confidence_threshold = confidence_threshold
         self.max_subtasks = max_subtasks
+        self.max_tokens_per_subtask = max_tokens_per_subtask
 
     def resolve(self, issue: str, depth: int = 0) -> dict[str, Any]:
         """Return {final_answer, resolved, confidence, subtasks, solutions, gaps, depth}."""
@@ -293,25 +311,32 @@ class Orchestrator:
                 "final_answer": "", "resolved": False, "confidence": 0.0,
                 "subtasks": [], "solutions": {},
                 "gaps": ["max recursion depth reached"], "depth": depth,
+                "tokens_used": 0,
             }
-        subtasks = decompose_issue(self.client, issue, self.max_subtasks, cache=self.cache)
+        subtasks = decompose_issue(self.client, issue, self.max_subtasks, cache=self.cache,
+                                   max_tokens_per_subtask=self.max_tokens_per_subtask)
         if not subtasks:
             return {
                 "final_answer": "", "resolved": False, "confidence": 0.0,
                 "subtasks": [], "solutions": {},
                 "gaps": ["issue could not be decomposed"], "depth": depth,
+                "tokens_used": 0,
             }
         solutions: dict[str, Any] = {}
         for st in subtasks:
-            solutions[st["id"]] = solve_subtask(self.client, st, solutions, cache=self.cache)
-        synthesis = synthesize(self.client, issue, solutions, cache=self.cache)
+            solutions[st["id"]] = solve_subtask(self.client, st, solutions, cache=self.cache,
+                                                max_tokens_per_subtask=self.max_tokens_per_subtask)
+        synthesis = synthesize(self.client, issue, solutions, cache=self.cache,
+                               max_tokens_per_subtask=self.max_tokens_per_subtask)
         resolved = bool(synthesis.get("resolved")) and float(synthesis.get("confidence") or 0) >= self.confidence_threshold
         gaps = list(synthesis.get("gaps") or [])
+        tokens_used = sum(s.get("tokens_used", 0) for s in solutions.values()) + synthesis.get("tokens_used", 0)
         if resolved:
             return {
                 "final_answer": synthesis.get("final_answer", ""), "resolved": True,
                 "confidence": float(synthesis.get("confidence") or 0),
                 "subtasks": subtasks, "solutions": solutions, "gaps": [], "depth": depth,
+                "tokens_used": tokens_used,
             }
         if depth < self.max_depth and gaps:
             gap_issue = (
@@ -323,6 +348,7 @@ class Orchestrator:
             "final_answer": synthesis.get("final_answer", ""), "resolved": False,
             "confidence": float(synthesis.get("confidence") or 0),
             "subtasks": subtasks, "solutions": solutions, "gaps": gaps, "depth": depth,
+            "tokens_used": tokens_used,
         }
 
 
@@ -368,6 +394,8 @@ def main() -> None:
                     help="Base backoff seconds between retries (default 1.0).")
     ap.add_argument("--cache-dir", default=None,
                     help="Disk cache directory for decompose/solve/synthesize results (default: no cache).")
+    ap.add_argument("--max-tokens-per-subtask", type=int, default=None,
+                    help="Max tokens per sub-task solution (default: no limit).")
     ap.add_argument("--self-test", action="store_true",
                     help="Run a stubbed end-to-end test (no model needed).")
     args = ap.parse_args()
@@ -393,7 +421,8 @@ def main() -> None:
                         max_depth=args.max_depth,
                         confidence_threshold=args.threshold,
                         retries=args.retries, backoff=args.backoff,
-                        cache_dir=args.cache_dir)
+                        cache_dir=args.cache_dir,
+                        max_tokens_per_subtask=args.max_tokens_per_subtask)
     out = orch.resolve(args.issue)
     print(json.dumps(out, indent=2))
     raise SystemExit(0 if out.get("resolved") else 1)
