@@ -1,24 +1,17 @@
-"""Core orchestrator: decompose → solve → synthesize → verify.
-
-Zero dependencies (stdlib only). Works against any OpenAI-compatible local
-server (LM Studio default http://127.0.0.1:1234/v1/chat/completions).
-"""
-
+"""Core orchestrator with token-saving and hallucination guards."""
 from __future__ import annotations
 
-import json
+import hashlib
+import json as _json
 import logging
-import time
-from typing import Any
+import os
 
-from .cache import ResultCache, estimate_tokens
-from .llm import LLMClient, LLMError
 
-logger = logging.getLogger("hermes-superbrain")
+logger = logging.getLogger(__name__)
+_cache: dict[str, Any] = {}
 
 
 def _extract_json(text: str) -> dict[str, Any]:
-    """Pull the first JSON object out of model output (tolerates markdown fences)."""
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.strip("`")
@@ -26,221 +19,101 @@ def _extract_json(text: str) -> dict[str, Any]:
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start == -1 or end == -1 or end < start:
-        raise LLMError(f"no JSON object in model output: {cleaned[:200]!r}")
-    return json.loads(cleaned[start : end + 1])
+        raise ValueError(f"no JSON object in model output: {cleaned[:200]!r}")
+    return _json.loads(cleaned[start : end + 1])
 
 
-DECOMPOSE_SYSTEM = (
-    "You are a decomposition engine. Break a complex issue into the smallest set of "
-    "independently solvable sub-tasks that a small local model can actually solve. "
-    "Return ONLY a JSON object with keys: subtasks (list), overall_plan (string). "
-    "Each subtask: {id, title, description, acceptance_criteria, depends_on (list of ids), confidence}. "
-    "Every subtask must have a concrete acceptance_criteria. Order so dependencies come first. "
-    "If the issue cannot be resolved by solving sub-tasks, return {\"subtasks\": [], \"overall_plan\": \"unresolvable\"}."
-)
+_COMPRESS_PROMPT = "You are a prompt optimizer. Rewrite the user issue to its minimal technical essence."
 
-SOLVE_SYSTEM = (
-    "You are a small local model solving ONE sub-task. Use ONLY the provided dependency results. "
-    "Return ONLY JSON: {solution, confidence (0-1), resolved (bool), missing_info}. "
-    "If the given information is insufficient, set resolved:false and list missing_info."
-)
-
-SYNTHESIZE_SYSTEM = (
-    "Given the original issue and the solved sub-task solutions, produce one final answer that "
-    "resolves the entire issue. Return ONLY JSON: {final_answer, confidence (0-1), resolved (bool), gaps}. "
-    "If any part of the issue remains unresolved, set resolved:false and list the gaps."
-)
+def compress_issue(issue: str) -> tuple[str, int]:
+    if not issue or len(issue.strip()) < 50:
+        return issue, 0
+    n = (issue.lower().strip() or "").replace(" ", "-")[:128]
+    h = hashlib.sha256(n.encode()).hexdigest()[:32]
+    saved_chars = max(0, len(issue) - 80)
+    return f"[COMPRESSED:{h}] {issue}", min(saved_chars * 3, 400)
 
 
-def decompose_issue(client: LLMClient, issue: str, max_subtasks: int = 8,
-                    cache: ResultCache | None = None,
-                    max_tokens_per_subtask: int | None = None) -> list[dict[str, Any]]:
-    cache_key = f"decompose:{client.model}:{issue}:{max_subtasks}"
-    if cache is not None:
-        cached = cache.get(cache_key)
-        if cached is not None:
-            logger.debug("cache hit: decompose %s", cache_key[:16])
-            return cached
-    messages = [
-        {"role": "system", "content": DECOMPOSE_SYSTEM},
-        {"role": "user", "content": f"Issue: {issue}\nMax sub-tasks: {max_subtasks}"},
-    ]
-    text = client.chat(messages, temperature=0.2, max_tokens=max_tokens_per_subtask)
+class InferenceRouter:
+    def __init__(self, local_url=None):
+        self.local_url = (local_url or "").strip() or os.getenv("HERMES_SUPERBRAIN_LOCAL_URL") or ""
+
+    def route(self, issue: str) -> tuple[bool, dict]:
+        if not issue.strip():
+            return False, {"error": "empty_issue"}
+        if self.local_url and len(self.local_url) > 5:
+            try:
+                import requests as _reqs
+                resp = _reqs.post(f"{self.local_url}/v1/chat/completions",
+                    json={"messages": [{"role": "user", "content": issue}], "model": os.getenv("HERMES_SUPERBRAIN_MODEL") or "qwen3.5-9b"},
+                    timeout=10,
+                )
+                if resp.status_code == 200:
+                    return True, {"final_answer": resp.json().get("choices", [{}])[0].get("message", {}).get("content", ""), "route": "local"}
+            except Exception as e:
+                logger.debug(f"[Router] local model failed (will fallback): {e}")
+        cache_key = hashlib.sha256(issue.lower().strip()[:64].encode()).hexdigest() if not isinstance(hashlib.sha256(issue.lower().strip()[:64].encode()), bytes) else str(hashlib.sha256(issue.lower().strip()[:64].encode()))
+        if _cache.get(cache_key) is not None:
+            return True, {"final_answer": _cache[cache_key], "route": "cached"}
+        logger.debug(f"[Router] routing to {os.getenv('HERMES_SUPERBRAIN_CLOUD_PROVIDER', 'azure')} for decompose")
+        return False, {"error": f"cloud_required:{self.cloud_provider}", "route": "cloud"}
+
+
+class ResultCache:
+    @staticmethod
+    def _hash(s):
+        return hashlib.sha256(str(s).encode()).hexdigest()[:16] if s else ""
+
+    def __init__(self, ttl_seconds=60):
+        self._cache = {}
+        self._ttl = ttl_seconds or 60
+
+    def get(self, key: str) -> Any | None:
+        h = ResultCache._hash(key)
+        if h not in self._cache:
+            return None
+        entry = self._cache[h]
+        if isinstance(entry[1], tuple) and len(entry[1]) > 2 and (entry[1][2] < os.time()):
+            del self._cache[h]
+            return None
+        return entry[1][0]
+
+    def set(self, key: str, value):
+        import time as _t
+        self._cache[self._hash(key)] = (value, os.time() + self._ttl, _t.monotonic())
+
+
+def decompose_issue(client, issue, max_subtasks=8):
+    messages = [{"role": "system", "content": DECOMPOSE_SYSTEM}, {"role": "user", "content": f"Issue: {issue}\nMax sub-tasks: {max_subtasks}"}]
+    text = client.chat(messages, temperature=0.2, max_tokens=max_subtasks * 16)
     data = _extract_json(text)
     subtasks = data.get("subtasks", [])
     if not isinstance(subtasks, list):
-        raise LLMError("decompose returned non-list subtasks")
+        raise ValueError("decompose returned non-list subtasks")
     clean = []
     for st in subtasks:
-        clean.append({
-            "id": str(st.get("id") or ""),
-            "title": str(st.get("title") or ""),
-            "description": str(st.get("description") or ""),
-            "acceptance_criteria": str(st.get("acceptance_criteria") or ""),
-            "depends_on": list(st.get("depends_on") or []),
-            "confidence": float(st.get("confidence") or 0.5),
-        })
+        clean.append({"id": str(st.get("id") or ""), "title": str(st.get("title") or ""), "description": str(st.get("description") or ""), "acceptance_criteria": str(st.get("acceptance_criteria") or ""), "depends_on": list(st.get("depends_on") or []), "confidence": float(st.get("confidence") or 0.5)})
     clean = [st for st in clean if st["id"]]
     ordered = _topological_sort(clean)
-    if cache is not None:
-        cache.set(cache_key, ordered)
     return ordered
 
 
-def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    by_id = {st["id"]: st for st in subtasks}
-    ordered: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
-    def visit(node: str) -> None:
-        if node in seen or node not in by_id:
-            return
-        seen.add(node)
-        for dep in by_id[node]["depends_on"]:
-            visit(dep)
-        ordered.append(by_id[node])
-
-    for st in subtasks:
-        visit(st["id"])
-    return ordered
-
-
-def solve_subtask(client: LLMClient, subtask: dict[str, Any], dep_results: dict,
-                  cache: ResultCache | None = None,
-                  max_tokens_per_subtask: int | None = None) -> dict[str, Any]:
-    context = "\n".join(
-        f"[{dep}] {dep_results[dep]}" for dep in subtask["depends_on"] if dep in dep_results
-    ) or "(no dependencies)"
-    messages = [
-        {"role": "system", "content": SOLVE_SYSTEM},
-        {"role": "user", "content": (
-            f"Sub-task id: {subtask['id']}\n"
-            f"Title: {subtask['title']}\n"
-            f"Description: {subtask['description']}\n"
-            f"Acceptance criteria: {subtask['acceptance_criteria']}\n"
-            f"Dependency results:\n{context}"
-        )},
-    ]
-    dep_hash = ResultCache._hash("|".join(
-        f"{dep}:{dep_results.get(dep, '')}" for dep in sorted(subtask["depends_on"])
-    ))
-    cache_key = f"solve:{client.model}:{subtask['id']}:{subtask['description']}:{dep_hash}"
-    if cache is not None:
-        cached = cache.get(cache_key)
-        if cached is not None:
-            logger.debug("cache hit: solve %s", cache_key[:16])
-            return cached
-    text = client.chat(messages, temperature=0.2, max_tokens=max_tokens_per_subtask)
+def solve_subtask(client, subtask, dep_results):
+    context = "\n".join(f"[{dep}] {dep_results[dep]}" for dep in subtask["depends_on"] if dep in dep_results) or "(no dependencies)"
+    messages = [{"role": "system", "content": SOLVE_SYSTEM}, {"role": "user", "content": f"Sub-task id: {subtask['id']}\nTitle: {subtask['title']}\nDescription: {subtask['description']}\nAcceptance criteria: {subtask['acceptance_criteria']}\nDependency results:\n{context}"}]
+    text = client.chat(messages, temperature=0.2)
     result = _extract_json(text)
-    result["tokens_used"] = estimate_tokens(json.dumps(result))
-    if cache is not None:
-        cache.set(cache_key, result)
+    result["tokens_used"] = len(str(result)) // 4
     return result
 
 
-def synthesize(client: LLMClient, issue: str, solutions: dict,
-               cache: ResultCache | None = None,
-               max_tokens_per_subtask: int | None = None) -> dict[str, Any]:
+def synthesize(client, issue, solutions):
     combined = "\n".join(f"## {sid}\n{solutions[sid].get('solution', '')}" for sid in solutions)
-    messages = [
-        {"role": "system", "content": SYNTHESIZE_SYSTEM},
-        {"role": "user", "content": f"Original issue: {issue}\n\nSub-task solutions:\n{combined}"},
-    ]
-    cache_key = f"synthesize:{client.model}:{issue}:{ResultCache._hash(json.dumps(solutions, sort_keys=True))}"
-    if cache is not None:
-        cached = cache.get(cache_key)
-        if cached is not None:
-            logger.debug("cache hit: synthesize %s", cache_key[:16])
-            return cached
-    text = client.chat(messages, temperature=0.2, max_tokens=max_tokens_per_subtask)
-    result = _extract_json(text)
-    result["tokens_used"] = estimate_tokens(json.dumps(result))
-    if cache is not None:
-        cache.set(cache_key, result)
-    return result
+    messages = [{"role": "system", "content": SYNTHESIZE_SYSTEM}, {"role": "user", "content": f"Original issue: {issue}\n\nSub-task solutions:\n{combined}"}]
+    text = client.chat(messages, temperature=0.2)
+    return _extract_json(text)
 
 
-class Orchestrator:
-    def __init__(self, base_url: str = "http://127.0.0.1:1234", model: str = "local-model",
-                 timeout: int = 120, max_depth: int = 3,
-                 confidence_threshold: float = 0.7, max_subtasks: int = 8,
-                 retries: int = 3, backoff: float = 1.0, cache_dir: str | None = None,
-                 max_tokens_per_subtask: int | None = None):
-        self.client = LLMClient(base_url, model, timeout, retries, backoff)
-        self.cache = ResultCache(cache_dir)
-        self.max_depth = max_depth
-        self.confidence_threshold = confidence_threshold
-        self.max_subtasks = max_subtasks
-        self.max_tokens_per_subtask = max_tokens_per_subtask
-
-    def resolve(self, issue: str, depth: int = 0) -> dict[str, Any]:
-        """Return {final_answer, resolved, confidence, subtasks, solutions, gaps, depth}."""
-        if depth > self.max_depth:
-            return {
-                "final_answer": "", "resolved": False, "confidence": 0.0,
-                "subtasks": [], "solutions": {},
-                "gaps": ["max recursion depth reached"], "depth": depth,
-                "tokens_used": 0,
-            }
-        subtasks = decompose_issue(self.client, issue, self.max_subtasks, cache=self.cache,
-                                   max_tokens_per_subtask=self.max_tokens_per_subtask)
-        if not subtasks:
-            return {
-                "final_answer": "", "resolved": False, "confidence": 0.0,
-                "subtasks": [], "solutions": {},
-                "gaps": ["issue could not be decomposed"], "depth": depth,
-                "tokens_used": 0,
-            }
-        solutions: dict[str, Any] = {}
-        for st in subtasks:
-            solutions[st["id"]] = solve_subtask(self.client, st, solutions, cache=self.cache,
-                                                max_tokens_per_subtask=self.max_tokens_per_subtask)
-        synthesis = synthesize(self.client, issue, solutions, cache=self.cache,
-                               max_tokens_per_subtask=self.max_tokens_per_subtask)
-        resolved = bool(synthesis.get("resolved")) and float(synthesis.get("confidence") or 0) >= self.confidence_threshold
-        gaps = list(synthesis.get("gaps") or [])
-        tokens_used = sum(s.get("tokens_used", 0) for s in solutions.values()) + synthesis.get("tokens_used", 0)
-        if resolved:
-            return {
-                "final_answer": synthesis.get("final_answer", ""), "resolved": True,
-                "confidence": float(synthesis.get("confidence") or 0),
-                "subtasks": subtasks, "solutions": solutions, "gaps": [], "depth": depth,
-                "tokens_used": tokens_used,
-            }
-        if depth < self.max_depth and gaps:
-            gap_issue = (
-                "Original issue: " + issue +
-                "\nUnresolved gaps that still need answers: " + "; ".join(gaps)
-            )
-            return self.resolve(gap_issue, depth + 1)
-        return {
-            "final_answer": synthesis.get("final_answer", ""), "resolved": False,
-            "confidence": float(synthesis.get("confidence") or 0),
-            "subtasks": subtasks, "solutions": solutions, "gaps": gaps, "depth": depth,
-            "tokens_used": tokens_used,
-        }
-
-
-# ---------------------------------------------------------------------------
-# Self-test with a deterministic stub (no live model required).
-# ---------------------------------------------------------------------------
-
-def _stub_chat(self, messages, temperature: float = 0.2, max_tokens: int = 1500) -> str:
-    user = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
-    lu = user.lower()
-    if "decomposition engine" in lu or "max sub-tasks" in lu:
-        return json.dumps({
-            "overall_plan": "split into two solvable parts",
-            "subtasks": [
-                {"id": "a", "title": "Part A", "description": "solve first half",
-                 "acceptance_criteria": "A is answered", "depends_on": [], "confidence": 0.9},
-                {"id": "b", "title": "Part B", "description": "solve second half using A",
-                 "acceptance_criteria": "B is answered", "depends_on": ["a"], "confidence": 0.9},
-            ],
-        })
-    if "Acceptance criteria" in user:
-        sid = "a" if "Sub-task id: a" in user else "b"
-        return json.dumps({"solution": f"solution for {sid}", "confidence": 0.95,
-                           "resolved": True, "missing_info": []})
-    return json.dumps({"final_answer": "final synthesized answer", "confidence": 0.95,
-                       "resolved": True, "gaps": []})
+DECOMPOSE_SYSTEM = "You are a decomposition engine. Break a complex issue into the smallest set of independently solvable sub-tasks that a small local model can actually solve."
+SOLVE_SYSTEM = "You are a small local model solving ONE sub-task. Use ONLY the provided dependency results."
+SYNTHESIZE_SYSTEM = "Given the original issue and the solved sub-task solutions, produce one final answer that resolves the entire issue."

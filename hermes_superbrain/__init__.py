@@ -9,7 +9,7 @@ Public API:
     out = Orchestrator().resolve("Plan a product launch end-to-end.")
 """
 
-from .orchestrator import Orchestrator, decompose_issue, solve_subtask, synthesize
+from .orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
 from .llm import LLMClient, LLMError
 from .cache import ResultCache
 from .config import load_config

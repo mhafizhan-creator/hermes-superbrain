@@ -1,3 +1,0 @@
-[console_scripts]
-hermes-superbrain = hermes_superbrain.cli:main
-hermes-superbrain-api = hermes_superbrain.api_server:main

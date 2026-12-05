@@ -4,3 +4,7 @@ __pycache__/
 .DS_Thumbs
 .vscode/
 .idea/
+src/
+build/
+*.egg-info/
+*.db

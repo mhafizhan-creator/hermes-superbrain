@@ -30,9 +30,11 @@ class ResultCache:
     corrupt cache never breaks a run.
     """
 
-    def __init__(self, cache_dir: str | None = None):
+    def __init__(self, cache_dir=None, ttl_seconds=60):
         self.cache_dir = cache_dir
-        self.enabled = cache_dir is not None
+        self.ttl_seconds = ttl_seconds
+        if not cache_dir:
+            return
         if self.enabled:
             try:
                 os.makedirs(cache_dir, exist_ok=True)

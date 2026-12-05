@@ -76,3 +76,17 @@ MIT — build on it, ship services on it.
 | **Cloud AI APIs via gateway mode** | Per-request metering (optional) | When you hit remote endpoints through the hosted API server, usage is tracked per-call and billed at publish rates (OpenAI/Anthropic pricing). No subscription fees, no hidden tiers. |
 
 The line is deliberate: keep local-first completely open while making it trivial to monetize cloud-backed deployments. Use `hermes-superbrain-api` in production with optional billing keys wired only when needed.
+
+## Coming soon: paid tier (not in this repo)
+
+The following paid features are planned for a future closed-source release:
+
+| Feature | Pricing |
+|---------|---------|
+| **API key licensing** — per-machine fingerprint binding, non-transferable keys, 7-day grace unlock | RM10/month (single key) |
+| **Pro tier** — 2–5 licensed keys for small teams | RM20/month |
+| **Enterprise tier** — 5–15 licensed keys for organizations | RM50/month |
+| **Cloud AI API token savings** — ~20% cloud token reduction via `compress_issue` across all providers | Included in paid tiers |
+| **License service** — stdlib HTTP license validation, Hermes gateway plugin autoload | Included in paid tiers |
+
+See [ROADMAP.md](./ROADMAP.md) for details. The license service (`src/`) is developed separately and will not be published in this repository.

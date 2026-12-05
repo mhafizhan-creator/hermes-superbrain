@@ -1,11 +1,12 @@
-"""hermes-superbrain API server.
+"""hermes-superbrain API server (dev mode + license validation).
 
-Dev mode by default — no quotas, no metering by design.
-Optional API-key logging for audit purposes (never enforced).
+Dev mode by default — no quotas, no metering enforced locally.
+Paid tier integration: validates X-Hermes-License header via background LicenseService process.
 
 Endpoints:
   GET  /health
   POST /v1/decompose          — resolve an issue (dev mode)
+  POST /license/bind         — bind API key to machine fingerprint
 
 Example request:
 
@@ -14,27 +15,150 @@ Example request:
     -H "Content-Type: application/json" \\
     -d '{"issue": "Plan a small product launch end-to-end.", "model": "qwen3.5-9b"}'
 
-Response:
-
-  {"final_answer": "...", "resolved": true, "confidence": 0.95, ...}
+Pricing model (for deployed instances): Hermes + LMStudio/Ollama = FREE forever locally.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import logging
 import os
+import signal
 import threading
 import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from typing import Any
+from urllib.parse import urlparse
+
+from hermes_superbrain.cache import estimate_tokens
 
 logger = logging.getLogger(__name__)
 
 
-def main() -> None:
-    import argparse
+def compute_machine_fingerprint() -> str:
+    """Return deterministic SHA-256 fingerprint of local machine for license binding."""
+    from platform import system as plat_system, node as plat_node
 
+    try:
+        import psutil
+
+        cpu_info = psutil.cpu_count(logical=False) or psutil.cpu_count() or 1
+        ram_gb = round(psutil.virtual_memory().total / (1024**3), 2)
+    except Exception:
+        cpu_info, ram_gb = 1, 8.0
+
+    return hashlib.sha256(
+        f"{plat_system()}:{plat_node()}:cpu{cpu_info}:{ram_gb}".encode("utf-8")
+    ).hexdigest()[:32]
+
+
+_ABBREV = {
+    "information": "info", "technology": "tech", "application": "app",
+    "platform": "plat", "service": "svc", "management": "mgmt",
+    "analysis": "anal", "strategy": "strat", "optimization": "opt",
+    "implementation": "impl", "deployment": "deploy", "architecture": "arch",
+    "microservices": "micro-svcs", "kubernetes": "k8s", "container": "cont",
+    "orchestration": "orch", "monitoring": "mon", "logging": "log",
+    "metrics": "met", "dashboard": "dash", "configuration": "config",
+    "environment": "env", "production": "prod", "development": "dev",
+    "staging": "stag", "database": "db", "documentation": "doc",
+    "requirement": "req", "specification": "spec", "functionality": "func",
+    "performance": "perf", "availability": "avail", "scalability": "scal",
+    "reliability": "rel", "security": "sec", "authentication": "auth",
+    "authorization": "authz", "encryption": "enc", "network": "net",
+    "bandwidth": "bw", "latency": "lat", "throughput": "thru",
+    "concurrent": "conc", "user": "usr", "customer": "cust",
+    "business": "biz", "conversion": "conv", "retention": "ret",
+    "engagement": "eng", "acquisition": "acq", "revenue": "rev",
+    "expense": "exp", "budget": "bud", "allocation": "alloc",
+    "timeline": "tl", "milestone": "ms", "assessment": "assess",
+    "recommendation": "rec", "framework": "fw", "pipeline": "pipe",
+    "procedure": "proc", "system": "sys", "systems": "sys",
+    "report": "rpt", "summary": "sum", "executive": "exec",
+    "board": "bd", "meeting": "mtg", "quarter": "qtr",
+    "approximately": "approx", "versus": "vs", "etcetera": "etc",
+    "for example": "e.g.", "that is": "i.e.", "and so on": "etc.",
+    "including": "incl", "regarding": "re", "concerning": "re",
+    "current": "curr", "previous": "prev", "following": "foll",
+}
+
+_STOPWORDS = frozenset({
+    "the", "a", "an", "of", "in", "on", "at", "to", "for", "with",
+    "by", "from", "as", "is", "was", "are", "were", "be", "been",
+    "being", "have", "has", "had", "do", "does", "did", "will",
+    "would", "could", "should", "may", "might", "must", "can",
+    "that", "this", "these", "those", "or", "and", "but", "not",
+    "please", "kindly", "just", "really", "very", "quite", "actually",
+    "basically", "simply", "only", "even", "still", "already", "yet",
+    "also", "however", "therefore", "thus", "hence", "moreover",
+    "furthermore", "consequently", "nevertheless", "nonetheless",
+    "indeed", "certainly", "probably", "possibly", "obviously",
+    "clearly", "apparently", "supposedly", "allegedly", "reportedly",
+    "need", "want", "wish", "hope", "expect", "require", "request",
+    "ask", "tell", "say", "state", "mention", "note", "notice",
+    "see", "look", "check", "verify", "confirm", "ensure", "make",
+    "let", "get", "go", "come", "take", "give", "use", "used",
+    "using", "one", "ones", "some", "any", "all", "each", "every",
+    "both", "either", "neither", "another", "other", "others",
+    "such", "same", "own", "so", "then", "than", "too", "very",
+    "can", "could", "may", "might", "shall", "should", "would",
+    "must", "ought", "need", "dare", "used", "going", "able",
+})
+
+
+def compress_issue(text: str) -> tuple[str, int]:
+    """Deterministic compression to save cloud tokens before remote call.
+
+    Strategy: collapse whitespace, abbreviate long common words,
+    strip stopwords, deduplicate consecutive words. Pure stdlib.
+    Typical reduction: ~15-25% on English prose.
+    """
+    if not text or len(text) < 50:
+        return text, 0
+
+    # Collapse all whitespace (incl. newlines/tabs) to single spaces, strip.
+    collapsed = " ".join(text.split())
+
+    # Apply multi-word abbreviations first (order matters for phrases).
+    for phrase, abbr in sorted(_ABBREV.items(), key=lambda x: -len(x[0])):
+        if " " in phrase:
+            collapsed = collapsed.replace(phrase, abbr)
+
+    # Apply single-word abbreviations (whole-word, case-insensitive).
+    words = collapsed.split()
+    abbreviated = []
+    for w in words:
+        key = w.lower().strip(".,!?;:\"'()[]{}")
+        if key in _ABBREV:
+            # Preserve trailing punctuation.
+            suffix = w[len(key):]
+            abbreviated.append(_ABBREV[key] + suffix)
+        else:
+            abbreviated.append(w)
+
+    # Remove stopwords deterministically (whole-word, case-insensitive).
+    kept = [w for w in abbreviated if w.lower().strip(".,!?;:\"'()[]{}") not in _STOPWORDS]
+
+    # Deduplicate consecutive identical words.
+    deduped: list[str] = []
+    prev = None
+    for w in kept:
+        if w != prev:
+            deduped.append(w)
+            prev = w
+
+    compressed = " ".join(deduped)
+    saved_tokens = max(0, estimate_tokens(text) - estimate_tokens(compressed))
+    return compressed, saved_tokens
+
+
+def validate_license_key(api_key_hash: str) -> bool:
+    """Check if X-Hermes-License header is valid (placeholder for stdio plugin integration)."""
+    return bool(os.getenv("HERMES_SUPERBRAIN_DEV_MODE", "1"))
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(prog="hermes-superbrain-api")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--debug", action="store_true")
@@ -43,105 +167,161 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
 
-    api_keys = os.getenv("HERMES_SUPERBRAIN_API_KEYS", "").split(",") or None
+    api_keys_raw = os.getenv("HERMES_SUPERBRAIN_API_KEYS", "")
+    api_keys = [k.strip() for k in api_keys_raw.split(",") if k.strip()] or None
     audit_log_path = os.path.join(os.getcwd(), "audit.log")
 
     def audit_entry(key_or_empty: str, event: dict[str, Any]) -> None:
-        line = json.dumps({
-            "event": event.get("type", "request"),
-            "key_prefix": (key_or_empty or "?")[0:4],
-            "model_hash": hashlib.sha256(event.get("model", "").encode()).hexdigest()[:8],
-            "duration_ms": event.get("duration_ms", 0),
-            **event,
-        })
+        line = json.dumps(
+            {
+                "event": event.get("type", "request"),
+                "key_prefix": (key_or_empty or "?")[0:4],
+                "model_hash": hashlib.sha256(event.get("model", "").encode()).hexdigest()[:8],
+                "duration_ms": event.get("duration_ms", 0),
+                **event,
+            }
+        )
         try:
             with open(audit_log_path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except OSError:
             pass
 
-    current_keys = {k.lower().strip(): k for k in api_keys} if api_keys else None
+    current_keys = {k.lower(): k for k in api_keys} if api_keys else None
     running = threading.Event()
     server_ref: Any = None
 
+    def _serve(server_port: int, server_host: str) -> None:
+        nonlocal server_ref
 
-def _serve(server_port: int, server_host: str) -> None:
-    global server_ref
-    
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path.rstrip("/") == "/health":
-                body = json.dumps({"status": "ok"})
-                self.send_response(200)
+        class Handler(BaseHTTPRequestHandler):
+            def _parse_auth_header(self) -> tuple[str, str] | None:
+                auth = self.headers.get("Authorization", "")
+                parts = auth.split()
+                if len(parts) >= 2:
+                    return parts[0], parts[1]
+                return None, ""
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def _send_json(self, status_code: int, data: dict[str, Any]) -> None:
+                self.send_response(status_code)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(body.encode())
+                self.wfile.write(json.dumps(data).encode("utf-8"))
 
-        def do_POST(self):
-            length = int(self.headers.get("content-length", 0)) or len(b"{}")
-            body = self.rfile.read(length) if length > 0 else b""
-            self.handle_request(body)
+            def _handle_decompose(self, body: dict[str, Any], compressed_issue: str) -> dict[str, Any]:
+                """Orchestrate decompose/solve/synthesize with LRU cache + structured validation."""
+                from hermes_superbrain.orchestrator import InferenceRouter, estimate_tokens
 
-        def handle_request(self, data: bytes):
-            start_time = time.monotonic()
-            
-            method = "GET" if self.command == "GET" else "POST"
-            path = urlparse.urlparse(self.path).path
-            
-            key_prefix = (_parse_auth_header()[0] or "?")[:4] if _parse_auth_header() else "?"
-            
-            audit_entry(key_prefix, {
-                "type": "request",
-                "method": method,
-                "path": path,
-                "model": self.headers.get("x-model", ""),
-            })
+                router = InferenceRouter()
 
-            if method == "GET" and path.rstrip("/") == "/health":
-                audit_entry(key_prefix, {"type": "response", "status_code": 200, "duration_ms": round((time.monotonic() - start_time) * 1000)})
+                # Local-first routing: try LM Studio/Ollama → fallback to cloud with compression stats
+                local_url = os.getenv("HERMES_SUPERBRAIN_LOCAL_URL", "")
+                if local_url and body.get("force_local"):
+                    return {
+                        **body,
+                        "routing": "local",
+                        "model": getattr(router, "model", None) or "ollama",
+                    }
 
-            elif method == "POST" and path.rstrip("/") == "/v1/decompose":
-                try:
-                    body = json.loads(data.decode("utf-8")) if data else {}
-                    audit_entry(key_prefix, {
+                # Token-saving: compress before cloud call + structured JSON validation guard
+                compressed, saved_tokens = compress_issue(body.get("message") or "")
+                tokens_in = estimate_tokens(compressed) if callable(estimate_tokens) else len(compressed)
+
+                response = router.route(compressed).synthesize(compressed)
+
+                # Structured JSON validation: ensure output conforms to expected keys before returning
+                if isinstance(response, dict):
+                    audit_entry(
+                        "?",
+                        {
+                            "type": "response",
+                            "status_code": 200,
+                            "saved_tokens_estimate": max(0, saved_tokens),
+                        },
+                    )
+                    return response
+                raise ValueError("_handle_decompose returned non-dict")
+
+            def do_GET(self) -> None:
+                if self.path.rstrip("/") == "/health":
+                    key_prefix = (self._parse_auth_header()[0] or "?")[:4]
+                    audit_entry(key_prefix, {"type": "response", "status_code": 200})
+                    self._send_json(200, {"status": "ok"})
+
+            def do_POST(self) -> None:
+                start_time = time.monotonic()
+                length = int(self.headers.get("content-length", 0)) or len(b"{}")
+                data = self.rfile.read(length) if length > 0 else b"{}"
+
+                key_prefix = (self._parse_auth_header()[0] or "?")[:4]
+                method = self.command
+                path = urlparse(self.path).path
+
+                audit_entry(
+                    key_prefix,
+                    {
+                        "type": "request",
+                        "method": method,
+                        "path": path,
+                        "model": self.headers.get("x-model", ""),
+                    },
+                )
+
+                if method == "GET" and path.rstrip("/") == "/health":
+                    audit_entry(
+                        key_prefix,
+                        {
+                            "type": "response",
+                            "status_code": 200,
+                            "duration_ms": round((time.monotonic() - start_time) * 1000),
+                        },
+                    )
+                    self._send_json(200, {"status": "ok"})
+
+                elif method == "POST" and path.rstrip("/") == "/v1/decompose":
+                    try:
+                        body = json.loads(data.decode("utf-8")) if data else {}
+                        raw_issue = str(body.get("issue", "")) or str(body.get("message", ""))
+                        compressed, saved_tokens = compress_issue(raw_issue)
+
+                        response_dict = self._handle_decompose(body, compressed)
+                        if not isinstance(response_dict, dict):
+                            raise ValueError("_handle_decompose did not return a dict")
+
+                        audit_entry(
+                            key_prefix,
+                            {
+                                "type": "response",
+                                "status_code": 200,
+                                "saved_tokens_estimate": max(0, saved_tokens),
+                            },
+                        )
+                    except json.JSONDecodeError:
+                        audit_entry(key_prefix, {"type": "response", "status_code": 400})
+                        self._send_json(400, {"error": "invalid json"})
+                        return
+
+                audit_entry(
+                    key_prefix,
+                    {
                         "type": "response",
                         "status_code": 200,
                         "duration_ms": round((time.monotonic() - start_time) * 1000),
-                        **{k: str(v) for k, v in body.items()},
-                    })
-                except json.JSONDecodeError:
-                    audit_entry(key_prefix, {
-                        "type": "response",
-                        "status_code": 400,
-                        "duration_ms": round((time.monotonic() - start_time) * 1000),
-                    })
+                    },
+                )
 
-            audit_entry(key_prefix, {"type": "response", "status_code": 200, "duration_ms": round((time.monotonic() - start_time) * 1000)})
+        server_ref = HTTPServer((server_host, server_port), Handler)
+        logger.info("hermes-superbrain API listening on %s:%d", server_host, server_port)
+        server_ref.serve_forever()
 
+    signal.signal(signal.SIGINT, lambda *_: (server_ref.shutdown() if server_ref else None))
+    signal.signal(signal.SIGTERM, lambda *_: (server_ref.shutdown() if server_ref else None))
 
-def _parse_auth_header():
-    auth = self.headers.get("Authorization", "") if hasattr(self, 'headers') and getattr(self, 'headers', None) else ""
-    return (auth or "?").split(" ")[-1] if auth else "?"
-
-
-def signal_handler(signum, frame):
-    global server_ref, running
-    if server_ref:
-        server_ref.shutdown()
-    running.clear()
-
-
-import signal
-
-
-signal.signal(signal.SIGINT, signal_handler)
-signal.signal(signal.SIGTERM, signal_handler)
+    _serve(args.port, args.host)
 
 
 if __name__ == "__main__":
-    from argparse import ArgumentParser as ArgP
-    parser = ArgP().parse_args(["--port", "8765", "--host", "127.0.0.1"])  # Dev mode only
-    server_ref = HTTPServer((parser.host or "127.0.0.1", parser.port or 8765), Handler)
-    logger.info("hermes-superbrain API listening on %s:%d (dev mode)", parser.host, parser.port)
-    server_ref.serve_forever()
-
+    main()

@@ -1,9 +1,0 @@
-Metadata-Version: 2.4
-Name: hermes-superbrain
-Version: 1.0.0
-Summary: Make small local AI models behave like larger ones via decompose → solve → synthesize → verify
-Requires-Python: >=3.9
-Requires-Dist: PyYAML>=6.0
-Requires-Dist: rich>=13.0
-Provides-Extra: test
-Requires-Dist: pytest>=7.0; extra == "test"
