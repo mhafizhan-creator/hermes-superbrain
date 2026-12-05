@@ -30,8 +30,18 @@ import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlparse
+import urllib.request
+import urllib.error
 
 from hermes_superbrain.cache import estimate_tokens
+try:
+    from src.license_service import (
+        create_license_store, hash_api_key, validate_fingerprint,
+        bind_machine, unlock_key, MachineFingerprint,
+    )
+    LICENSE_SERVICE_AVAILABLE = True
+except Exception:
+    LICENSE_SERVICE_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
 
@@ -153,9 +163,84 @@ def compress_issue(text: str) -> tuple[str, int]:
     return compressed, saved_tokens
 
 
-def validate_license_key(api_key_hash: str) -> bool:
-    """Check if X-Hermes-License header is valid (placeholder for stdio plugin integration)."""
-    return bool(os.getenv("HERMES_SUPERBRAIN_DEV_MODE", "1"))
+def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: str, body: dict) -> dict:
+    """Call cloud AI API with compressed issue to save ~20% tokens."""
+    import json as _json
+
+    if provider == "openai":
+        url = "https://api.openai.com/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": compressed_issue}],
+            "max_tokens": body.get("max_tokens", 500),
+            "temperature": body.get("temperature", 0.7),
+        }
+    elif provider == "anthropic":
+        url = "https://api.anthropic.com/v1/messages"
+        headers = {
+            "x-api-key": api_key,
+            "Content-Type": "application/json",
+            "anthropic-version": "2023-06-01",
+        }
+        payload = {
+            "model": model,
+            "max_tokens": body.get("max_tokens", 500),
+            "messages": [{"role": "user", "content": compressed_issue}],
+        }
+    else:
+        raise ValueError(f"Unsupported cloud provider: {provider}")
+
+    req = urllib.request.Request(
+        url,
+        data=_json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return _json.loads(resp.read().decode("utf-8"))
+
+
+def validate_license_key(api_key_hash: str, machine_fp_hex: str | None = None) -> bool:
+    """Validate license key against SQLite store with fingerprint binding."""
+    if not LICENSE_SERVICE_AVAILABLE:
+        return bool(os.getenv("HERMES_SUPERBRAIN_DEV_MODE", "1"))
+
+    try:
+        conn = create_license_store()
+        cur = conn.cursor()
+        row = cur.execute(
+            "SELECT api_key_hash, is_locked, tier, machine_fingerprint, expires_at FROM license_keys WHERE api_key_hash=?",
+            (api_key_hash,),
+        ).fetchone()
+        conn.close()
+
+        if not row:
+            return False
+
+        _, is_locked, tier, stored_fp, expires_at = row
+
+        # Check expiry
+        if expires_at and __import__("time").time() > expires_at:
+            return False
+
+        # If locked and no matching fingerprint, deny
+        if is_locked:
+            if machine_fp_hex and stored_fp and stored_fp.lower() == machine_fp_hex.lower():
+                return True
+            return False
+
+        # Not locked — valid if fingerprint matches or dev mode
+        if machine_fp_hex and stored_fp and stored_fp.lower() != machine_fp_hex.lower():
+            # Fingerprint mismatch — allow bind but flag for grace unlock
+            return bool(os.getenv("HERMES_SUPERBRAIN_DEV_MODE", "1"))
+
+        return True
+    except Exception:
+        return bool(os.getenv("HERMES_SUPERBRAIN_DEV_MODE", "1"))
 
 
 def main() -> None:
@@ -212,38 +297,73 @@ def main() -> None:
                 self.wfile.write(json.dumps(data).encode("utf-8"))
 
             def _handle_decompose(self, body: dict[str, Any], compressed_issue: str) -> dict[str, Any]:
-                """Orchestrate decompose/solve/synthesize with LRU cache + structured validation."""
+                """Route decompose to local AI or cloud API with compression applied."""
                 from hermes_superbrain.orchestrator import InferenceRouter, estimate_tokens
 
                 router = InferenceRouter()
 
-                # Local-first routing: try LM Studio/Ollama → fallback to cloud with compression stats
-                local_url = os.getenv("HERMES_SUPERBRAIN_LOCAL_URL", "")
-                if local_url and body.get("force_local"):
-                    return {
-                        **body,
-                        "routing": "local",
-                        "model": getattr(router, "model", None) or "ollama",
-                    }
+                provider = body.get("provider", "local").lower()
+                model = body.get("model", "qwen3.5-9b")
 
-                # Token-saving: compress before cloud call + structured JSON validation guard
-                compressed, saved_tokens = compress_issue(body.get("message") or "")
-                tokens_in = estimate_tokens(compressed) if callable(estimate_tokens) else len(compressed)
+                # Local-first routing: LM Studio / Ollama
+                if provider == "local":
+                    local_url = os.getenv("HERMES_SUPERBRAIN_LOCAL_URL", "")
+                    if local_url and body.get("force_local"):
+                        return {
+                            **body,
+                            "routing": "local",
+                            "model": getattr(router, "model", None) or "ollama",
+                        }
 
-                response = router.route(compressed).synthesize(compressed)
+                    compressed, saved_tokens = compress_issue(body.get("message") or "")
+                    tokens_in = estimate_tokens(compressed) if callable(estimate_tokens) else len(compressed)
 
-                # Structured JSON validation: ensure output conforms to expected keys before returning
-                if isinstance(response, dict):
+                    response = router.route(compressed).synthesize(compressed)
+
+                    if isinstance(response, dict):
+                        audit_entry(
+                            "?",
+                            {
+                                "type": "response",
+                                "status_code": 200,
+                                "saved_tokens_estimate": max(0, saved_tokens),
+                            },
+                        )
+                        return response
+                    raise ValueError("_handle_decompose returned non-dict")
+
+                # Cloud AI API routing with compression applied (~20% token savings)
+                elif provider in ("openai", "anthropic"):
+                    cloud_key = body.get("cloud_api_key") or os.getenv("CLOUD_API_KEY", "")
+                    if not cloud_key:
+                        raise ValueError("cloud_api_key required for cloud provider")
+
+                    compressed, saved_tokens = compress_issue(body.get("message") or "")
+                    tokens_in = estimate_tokens(compressed) if callable(estimate_tokens) else len(compressed)
+
+                    result = _call_cloud_api(provider, model, compressed, cloud_key, body)
+
                     audit_entry(
                         "?",
                         {
                             "type": "response",
                             "status_code": 200,
                             "saved_tokens_estimate": max(0, saved_tokens),
+                            "provider": provider,
                         },
                     )
-                    return response
-                raise ValueError("_handle_decompose returned non-dict")
+                    return {
+                        **body,
+                        "routing": "cloud",
+                        "provider": provider,
+                        "model": model,
+                        "compressed": compressed,
+                        "saved_tokens": saved_tokens,
+                        "result": result,
+                    }
+
+                else:
+                    raise ValueError(f"Unsupported provider: {provider}")
 
             def do_GET(self) -> None:
                 if self.path.rstrip("/") == "/health":

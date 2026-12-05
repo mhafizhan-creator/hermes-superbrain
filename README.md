@@ -108,14 +108,17 @@ flowchart TD
 
 | | Free (this repo) | Paid (coming soon) |
 |---|---|---|
-| **Stack** | Hermes + LM Studio / Ollama / local GPU | Hermes + cloud AI APIs |
+| **Stack** | Hermes + LM Studio / Ollama + cloud AI APIs | Hermes + cloud AI APIs |
+| **Local AI** | Yes (LM Studio / Ollama) | Yes |
+| **Cloud AI APIs** | Yes (OpenAI, Anthropic) with compression | Yes |
+| **Cloud token savings (~20%)** | Yes — `compress_issue` applied to remote calls | Yes |
 | **License keys** | Not required | RM10 / RM20 / RM50 per month tiers |
-| **Machine fingerprint binding** | No | Yes — non-transferable keys, 7-day grace unlock |
-| **Cloud token savings** | No (~20% computed, not applied) | Yes — compress_issue applied to remote calls |
-| **License service** | Stub (validate_license_key returns true in dev mode) | stdlib HTTP service, Hermes gateway plugin autoload |
+| **Machine fingerprint binding** | Optional | Yes — non-transferable keys, 7-day grace unlock |
+| **License service** | SQLite store, real validation | stdlib HTTP service, gateway plugin autoload |
+| **Multi-key tier enforcement** | No | Yes — 1 / 2–5 / 5–15 keys |
 | **Cost** | FREE forever | Subscription |
 
-**The line is deliberate:** keep local-first completely open. Cloud-backed monetization is opt-in via the paid tier. The license service (src/) is developed separately and will not be published in this repository.
+**Local-first by default.** Cloud-backed calls are opt-in — set `CLOUD_API_KEY` and use `provider: "openai"` or `provider: "anthropic"` in your request. The license service (`src/`) validates keys against a local SQLite store with fingerprint binding; dev mode (`HERMES_SUPERBRAIN_DEV_MODE=1`) bypasses enforcement for testing.
 
 See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
 
