@@ -20,8 +20,11 @@ Then invoke the decompose_issue tool from a chat.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -35,6 +38,52 @@ _DEFAULT_MODEL = "local-model"
 _MAX_SUBTASKS = 8
 _MAX_DEPTH = 3
 _CONFIDENCE_THRESHOLD = 0.7
+_DEFAULT_RETRIES = 3
+_DEFAULT_BACKOFF = 1.0
+_DEFAULT_CACHE_DIR = None
+
+
+class ResultCache:
+    """Disk-backed JSON cache keyed on a sha256 of the cache key string.
+
+    Fail-closed: any read/write error is silently ignored so a missing or
+    corrupt cache never breaks a run.
+    """
+
+    def __init__(self, cache_dir: str | None = None):
+        self.cache_dir = cache_dir
+        self.enabled = bool(cache_dir)
+        if self.enabled:
+            try:
+                os.makedirs(cache_dir, exist_ok=True)
+            except OSError:
+                self.enabled = False
+
+    @staticmethod
+    def _hash(key: str) -> str:
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+    def _path(self, key: str) -> str:
+        return os.path.join(self.cache_dir, f"{self._hash(key)}.json")  # type: ignore[arg-type]
+
+    def get(self, key: str) -> Any | None:
+        if not self.enabled:
+            return None
+        try:
+            with open(self._path(key), encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data.get("value")
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return None
+
+    def set(self, key: str, value: Any) -> None:
+        if not self.enabled:
+            return
+        try:
+            with open(self._path(key), "w", encoding="utf-8") as fh:
+                json.dump({"key": key, "value": value, "ts": time.time()}, fh)
+        except OSError:
+            pass
 
 DECOMPOSE_SYSTEM = (
     "You are a decomposition engine. Break a complex issue into the smallest set of "
@@ -59,7 +108,30 @@ SYNTHESIZE_SYSTEM = (
 
 
 def _call_model(base_url: str, model: str, messages, temperature: float = 0.2,
-                max_tokens: int = 1500, timeout: int = 120) -> str:
+                max_tokens: int = 1500, timeout: int = 120,
+                retries: int = _DEFAULT_RETRIES, backoff: float = _DEFAULT_BACKOFF) -> str:
+    last_exc: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            return _call_model_once(base_url, model, messages, temperature,
+                                    max_tokens, timeout)
+        except RuntimeError as exc:
+            last_exc = exc
+            if attempt < retries:
+                delay = backoff * (2 ** (attempt - 1))
+                logger.warning(
+                    "model call failed (attempt %d/%d), retrying in %.1fs: %s",
+                    attempt, retries, delay, exc,
+                )
+                time.sleep(delay)
+            else:
+                logger.error("model call failed after %d attempts: %s", retries, exc)
+    raise last_exc or RuntimeError("model call failed with no attempts")
+
+
+def _call_model_once(base_url: str, model: str, messages,
+                     temperature: float = 0.2, max_tokens: int = 1500,
+                     timeout: int = 120) -> str:
     body = {
         "model": model, "messages": messages, "temperature": temperature,
         "max_tokens": max_tokens, "stream": False,
@@ -103,10 +175,17 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 
 def decompose_issue(base_url: str, model: str, issue: str,
-                    max_subtasks: int = _MAX_SUBTASKS) -> list[dict[str, Any]]:
+                    max_subtasks: int = _MAX_SUBTASKS,
+                    cache: ResultCache | None = None) -> list[dict[str, Any]]:
+    cache_key = f"decompose:{model}:{issue}:{max_subtasks}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            logger.debug("cache hit: decompose %s", cache_key[:16])
+            return cached
     messages = [
         {"role": "system", "content": DECOMPOSE_SYSTEM},
-        {"role": "user", "content": f"Issue: {issue}\nMax sub-tasks: {max_subtasks}"},
+        {"role": "user", "content": f"Issue: {issue}\\nMax sub-tasks: {max_subtasks}"},
     ]
     text = _call_model(base_url, model, messages, temperature=0.2)
     data = _extract_json(text)
@@ -124,7 +203,10 @@ def decompose_issue(base_url: str, model: str, issue: str,
             "confidence": float(st.get("confidence") or 0.5),
         })
     clean = [st for st in clean if st["id"]]
-    return _topological_sort(clean)
+    ordered = _topological_sort(clean)
+    if cache is not None:
+        cache.set(cache_key, ordered)
+    return ordered
 
 
 def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -146,7 +228,7 @@ def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def solve_subtask(base_url: str, model: str, subtask: dict[str, Any],
-                  dep_results: dict) -> dict[str, Any]:
+                  dep_results: dict, cache: ResultCache | None = None) -> dict[str, Any]:
     context = "\n".join(
         f"[{dep}] {dep_results[dep]}" for dep in subtask["depends_on"] if dep in dep_results
     ) or "(no dependencies)"
@@ -160,31 +242,55 @@ def solve_subtask(base_url: str, model: str, subtask: dict[str, Any],
             f"Dependency results:\n{context}"
         )},
     ]
+    dep_hash = ResultCache._hash("|".join(
+        f"{dep}:{dep_results.get(dep, '')}" for dep in sorted(subtask["depends_on"])
+    ))
+    cache_key = f"solve:{model}:{subtask['id']}:{subtask['description']}:{dep_hash}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            logger.debug("cache hit: solve %s", cache_key[:16])
+            return cached
     text = _call_model(base_url, model, messages, temperature=0.2)
-    return _extract_json(text)
+    result = _extract_json(text)
+    if cache is not None:
+        cache.set(cache_key, result)
+    return result
 
 
-def synthesize(base_url: str, model: str, issue: str, solutions: dict) -> dict[str, Any]:
+def synthesize(base_url: str, model: str, issue: str, solutions: dict,
+               cache: ResultCache | None = None) -> dict[str, Any]:
     combined = "\n".join(f"## {sid}\n{solutions[sid].get('solution', '')}" for sid in solutions)
     messages = [
         {"role": "system", "content": SYNTHESIZE_SYSTEM},
         {"role": "user", "content": f"Original issue: {issue}\n\nSub-task solutions:\n{combined}"},
     ]
+    cache_key = f"synthesize:{model}:{issue}:{ResultCache._hash(json.dumps(solutions, sort_keys=True))}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            logger.debug("cache hit: synthesize %s", cache_key[:16])
+            return cached
     text = _call_model(base_url, model, messages, temperature=0.2)
-    return _extract_json(text)
+    result = _extract_json(text)
+    if cache is not None:
+        cache.set(cache_key, result)
+    return result
 
 
 def resolve_issue(base_url: str, model: str, issue: str, max_depth: int = _MAX_DEPTH,
                   threshold: float = _CONFIDENCE_THRESHOLD,
-                  max_subtasks: int = _MAX_SUBTASKS, depth: int = 0) -> dict[str, Any]:
+                  max_subtasks: int = _MAX_SUBTASKS, depth: int = 0,
+                  cache_dir: str | None = None) -> dict[str, Any]:
     """Decompose -> solve each sub-task -> synthesize; re-decompose gaps up to max_depth."""
+    cache = ResultCache(cache_dir)
     if depth > max_depth:
         return {
             "final_answer": "", "resolved": False, "confidence": 0.0,
             "subtasks": [], "solutions": {},
             "gaps": ["max recursion depth reached"], "depth": depth,
         }
-    subtasks = decompose_issue(base_url, model, issue, max_subtasks)
+    subtasks = decompose_issue(base_url, model, issue, max_subtasks, cache=cache)
     if not subtasks:
         return {
             "final_answer": "", "resolved": False, "confidence": 0.0,
@@ -193,8 +299,8 @@ def resolve_issue(base_url: str, model: str, issue: str, max_depth: int = _MAX_D
         }
     solutions: dict[str, Any] = {}
     for st in subtasks:
-        solutions[st["id"]] = solve_subtask(base_url, model, st, solutions)
-    synthesis = synthesize(base_url, model, issue, solutions)
+        solutions[st["id"]] = solve_subtask(base_url, model, st, solutions, cache=cache)
+    synthesis = synthesize(base_url, model, issue, solutions, cache=cache)
     resolved = bool(synthesis.get("resolved")) and float(synthesis.get("confidence") or 0) >= threshold
     gaps = list(synthesis.get("gaps") or [])
     if resolved:
@@ -209,7 +315,7 @@ def resolve_issue(base_url: str, model: str, issue: str, max_depth: int = _MAX_D
             "\nUnresolved gaps that still need answers: " + "; ".join(gaps)
         )
         return resolve_issue(base_url, model, gap_issue, max_depth, threshold,
-                             max_subtasks, depth + 1)
+                             max_subtasks, depth + 1, cache_dir=cache_dir)
     return {
         "final_answer": synthesis.get("final_answer", ""), "resolved": False,
         "confidence": float(synthesis.get("confidence") or 0),
@@ -258,6 +364,7 @@ class DecomposeEngine(ContextEngine):
                     "base_url": {"type": "string", "description": "Local OpenAI-compatible server base URL (default http://127.0.0.1:1234)."},
                     "max_depth": {"type": "integer", "description": "Max re-decomposition rounds for unresolved gaps (default 3)."},
                     "confidence_threshold": {"type": "number", "description": "Minimum confidence to consider the issue resolved (default 0.7)."},
+                    "cache_dir": {"type": "string", "description": "Disk cache directory for decompose/solve/synthesize results (default: no cache)."},
                 },
                 "required": ["issue"],
             },
@@ -279,8 +386,10 @@ class DecomposeEngine(ContextEngine):
             threshold = float((args or {}).get("confidence_threshold") or _CONFIDENCE_THRESHOLD)
         except (TypeError, ValueError):
             threshold = _CONFIDENCE_THRESHOLD
+        cache_dir = (args or {}).get("cache_dir") or None
         try:
-            result = resolve_issue(base_url, model, issue, max_depth, threshold)
+            result = resolve_issue(base_url, model, issue, max_depth, threshold,
+                                   _MAX_SUBTASKS, 0, cache_dir=cache_dir)
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:  # fail closed — structured error, never a fabricated answer
             logger.exception("decompose_issue failed")
