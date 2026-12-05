@@ -1,57 +1,77 @@
-# hermes superbrain
+# hermes-superbrain
 
-Make a **small local AI model behave like a much larger one** — not by parameter count, but by how it uses what it has:
+Make a **small local AI model behave like a much larger one** — not by parameter count, but by how it uses what it has.
 
-**decompose → solve → synthesize → verify**
+**decompose → solve → synthesize → verify** — split complex issues into independently solvable sub-tasks, run them in dependency order, synthesize the answers, and re-decompose only the gaps.
 
-1. **Decompose** — split a complex issue into the smallest independently solvable sub-tasks, each with concrete acceptance criteria and explicit dependencies.
-2. **Solve** — run sub-tasks in dependency order; each sub-task sees only its dependency results, so a small model never has to hold the whole issue in context.
-3. **Synthesize** — merge all sub-task solutions into one answer that resolves the entire issue.
-4. **Verify & re-decompose gaps** — if any part remains unresolved (or confidence is below threshold), only the gaps are re-decomposed and solved, bounded by `max_depth`.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![Stdlib only](https://img.shields.io/badge/deps-stdlib%20only-green.svg)](https://docs.python.org/3/)
+[![Tests](https://img.shields.io/badge/tests-17%20passed%2C%202%20skipped-brightgreen.svg)](tests/)
+[![Hermes plugin](https://img.shields.io/badge/context.engine-decompose-purple.svg)](https://hermes-agent.nousresearch.com/docs)
 
-Delivered as two artifacts:
+---
+
+## What it does
+
+| Step | What happens |
+|------|-------------|
+| **Decompose** | Split a complex issue into the smallest independently solvable sub-tasks, each with concrete acceptance criteria and explicit dependencies. |
+| **Solve** | Run sub-tasks in dependency order; each sub-task sees only its dependency results, so a small model never holds the whole issue in context. |
+| **Synthesize** | Merge all sub-task solutions into one answer that resolves the entire issue. |
+| **Verify & re-decompose gaps** | If any part remains unresolved (or confidence is below threshold), only the gaps are re-decomposed and solved, bounded by `max_depth`. |
+
+## Artifacts
 
 | Path | What it is |
 |------|-----------|
-| `tool/orchestrator.py` | Standalone CLI that talks to any OpenAI-compatible local server (LM Studio default `http://127.0.0.1:1234`). Stdlib only — no `openai`/`lmstudio` pip required. Self-tests with a deterministic stub. |
-| `plugin/` | Hermes Agent context-engine plugin exposing a `decompose_issue` tool. Activate via `hermes config set context.engine decompose` + `hermes gateway restart`. |
+| `tool/orchestrator.py` | Standalone CLI. Talks to any OpenAI-compatible local server (LM Studio default http://127.0.0.1:1234). Stdlib only — no openai/lmstudio pip required. Self-tests with a deterministic stub. |
+| `plugin/` | Hermes Agent context-engine plugin exposing a decompose_issue tool. Activate via hermes config set context.engine decompose + hermes gateway restart. |
+| `hermes_superbrain/api_server.py` | HTTP server with /health, /v1/decompose, /license/bind endpoints. Dev mode by default — no quotas, no metering. |
 
-Packaged as `hermes-superbrain` (pip-installable, `hermes-superbrain` CLI entry point) with Rich-formatted output and YAML config file support.
+## Quick start
 
-## Quick start — standalone (LM Studio)
+### Standalone (LM Studio / Ollama)
 
 ```bash
-# Via pip package (Rich CLI, config file, progress spinner)
+# Via pip package
 hermes-superbrain --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
 
 # Or directly from the repo
 python tool/orchestrator.py --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
-```
 
-Requires a local OpenAI-compatible server (LM Studio) listening on `127.0.0.1:1234`.
-
-Run the self-test (no model needed):
-
-```bash
+# Self-test (no model needed)
 hermes-superbrain --self-test
 # or
 python tool/orchestrator.py --self-test
 ```
 
-## Quick start — Hermes plugin
+Requires a local OpenAI-compatible server (LM Studio) listening on 127.0.0.1:1234.
+
+### Hermes plugin
 
 ```bash
 hermes config set context.engine decompose
 hermes gateway restart
 ```
 
-Then call the `decompose_issue` tool from any chat with `issue` (required), plus optional `model`, `base_url` (default `http://127.0.0.1:1234`), `max_depth` (default 3), `confidence_threshold` (default 0.7), `cache_dir`, and `max_tokens_per_subtask`. Returns JSON: `{final_answer, resolved, confidence, subtasks, solutions, gaps, depth, tokens_used}`.
+Then call the decompose_issue tool from any chat:
 
-The plugin also exposes `get_config_schema()` for `hermes memory setup`: `model`, `base_url`, `cache_dir`, `max_depth`, `confidence_threshold`, `max_tokens_per_subtask`.
+| Param | Default | Description |
+|-------|---------|-------------|
+| issue | (required) | The problem to decompose and solve |
+| model | qwen3.5-9b | Model name to route to |
+| base_url | http://127.0.0.1:1234 | OpenAI-compatible endpoint |
+| max_depth | 3 | Max re-decompose depth for gaps |
+| confidence_threshold | 0.7 | Below this, gaps are re-decomposed |
+| cache_dir | ~/.cache/hermes-superbrain | Disk cache directory |
+| max_tokens_per_subtask | 500 | Token budget per sub-task |
+
+Returns JSON: {final_answer, resolved, confidence, subtasks, solutions, gaps, depth, tokens_used}.
 
 ## Config file
 
-Create `~/.config/hermes-superbrain/config.yaml`:
+Create ~/.config/hermes-superbrain/config.yaml:
 
 ```yaml
 model: qwen3.5-9b
@@ -64,29 +84,65 @@ max_tokens_per_subtask: 500
 
 CLI flags always override config file values.
 
+## Architecture
 
-## License
+```mermaid
+flowchart TD
+    Issue["Complex Issue"] --> Decompose[Decompose]
+    Decompose --> Subtasks[Independent Sub-tasks]
+    Subtasks --> Solve[Solve in Dependency Order]
+    Solve --> Synthesize[Synthesize]
+    Synthesize --> Verify{Verified?}
+    Verify -- Yes --> Final[Final Answer]
+    Verify -- No --> Gaps[Re-decompose Gaps Only]
+    Gaps --> Solve
+```
 
-MIT — build on it, ship services on it.
-## Pricing model (zero friction)
+- Local-first: every request goes through your own LM Studio / Ollama instance
+- Stdlib-only: no openai, aiohttp, or psutil required in production
+- Disk-backed result cache with TTL
+- Bounded recursion via max_depth — never loops forever
 
-| Model type | Cost | Notes |
-|------------|------|-------|
-| **Hermes + LM Studio / Ollama / local GPU** | FREE forever | No API keys, no quotas. Everything in this repo is free for this stack. |
-| **Cloud AI APIs via gateway mode** | Per-request metering (optional) | When you hit remote endpoints through the hosted API server, usage is tracked per-call and billed at publish rates (OpenAI/Anthropic pricing). No subscription fees, no hidden tiers. |
+## Free vs paid
 
-The line is deliberate: keep local-first completely open while making it trivial to monetize cloud-backed deployments. Use `hermes-superbrain-api` in production with optional billing keys wired only when needed.
+| | Free (this repo) | Paid (coming soon) |
+|---|---|---|
+| **Stack** | Hermes + LM Studio / Ollama / local GPU | Hermes + cloud AI APIs |
+| **License keys** | Not required | RM10 / RM20 / RM50 per month tiers |
+| **Machine fingerprint binding** | No | Yes — non-transferable keys, 7-day grace unlock |
+| **Cloud token savings** | No (~20% computed, not applied) | Yes — compress_issue applied to remote calls |
+| **License service** | Stub (validate_license_key returns true in dev mode) | stdlib HTTP service, Hermes gateway plugin autoload |
+| **Cost** | FREE forever | Subscription |
 
-## Coming soon: paid tier (not in this repo)
+**The line is deliberate:** keep local-first completely open. Cloud-backed monetization is opt-in via the paid tier. The license service (src/) is developed separately and will not be published in this repository.
 
-The following paid features are planned for a future closed-source release:
+See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
 
-| Feature | Pricing |
-|---------|---------|
-| **API key licensing** — per-machine fingerprint binding, non-transferable keys, 7-day grace unlock | RM10/month (single key) |
-| **Pro tier** — 2–5 licensed keys for small teams | RM20/month |
-| **Enterprise tier** — 5–15 licensed keys for organizations | RM50/month |
-| **Cloud AI API token savings** — ~20% cloud token reduction via `compress_issue` across all providers | Included in paid tiers |
-| **License service** — stdlib HTTP license validation, Hermes gateway plugin autoload | Included in paid tiers |
+## Installation
 
-See [ROADMAP.md](./ROADMAP.md) for details. The license service (`src/`) is developed separately and will not be published in this repository.
+```bash
+# From PyPI (when published)
+pip install hermes-superbrain
+
+# From source
+git clone https://github.com/mhafizhan-creator/hermes-superbrain.git
+cd hermes-superbrain
+pip install -e .
+```
+
+## Tests
+
+```bash
+python -m pytest
+# 17 passed, 2 skipped
+```
+
+Tests run against a stubbed model — no API keys or network required.
+
+## Contributing
+
+MIT licensed — build on it, ship services on it. Issues and PRs welcome.
+
+---
+
+Built for Hermes Agent by Nous Research. Local-first, stdlib-only, fail-closed by design.
