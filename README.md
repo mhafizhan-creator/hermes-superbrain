@@ -125,7 +125,7 @@ See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
 pip install hermes-superbrain
 
 # From source
-git clone https://github.com/mhafizhan-creator/hermes-superbrain.git
+git clone https://github.com/YOUR-USERNAME/hermes-superbrain.git
 cd hermes-superbrain
 pip install -e .
 ```
@@ -137,7 +137,7 @@ python -m pytest
 # 17 passed, 2 skipped
 ```
 
-Tests run against a stubbed model — no API keys or network required.
+Tests run against a stubbed model — no API keys or external calls required.
 
 ## Contributing
 
