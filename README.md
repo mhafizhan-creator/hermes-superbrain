@@ -81,23 +81,36 @@ Endpoints:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/health` | Health check |
-| `POST` | `/v1/decompose` | Resolve an issue via decomposition |
+| `GET` | `/health` | Health check (no auth) |
+| `POST` | `/v1/decompose` | Resolve an issue via decomposition (auth + subscription + quota) |
+| `GET` | `/v1/billing/subscription` | Current plan + status for the API key |
+| `GET` | `/v1/billing/usage` | This month's usage for the API key |
+| `POST` | `/v1/billing/checkout` | Stub — wire in your payment processor (501 until wired) |
 
 Example request:
 
 ```bash
 curl -X POST http://127.0.0.1:8765/v1/decompose \
-  -H "Authorization: Bearer <api_key>" \
+  -H "Authorization: Bearer ***" \
   -H "Content-Type: application/json" \
   -d '{"issue": "Plan a small product launch end-to-end.", "model": "qwen3.5-9b"}'
 ```
 
 Returns: `{final_answer, resolved, confidence, subtasks, solutions, gaps, depth, tokens_used}`.
 
-Auth is gated by `HERMES_SUPERBRAIN_API_KEYS` (comma-separated). When unset, the server runs in open dev mode. Every request is audit-logged to `audit.log` with timestamp, key prefix, issue hash, resolved flag, duration, and error.
+Plans (checked against monthly quotas):
+
+| Plan | Price/month | Resolved issues | Tokens |
+|------|-------------|-----------------|--------|
+| Free | $0 | 10 | 100,000 |
+| Starter | $19 | 100 | 1,000,000 |
+| Pro | $99 | unlimited | unlimited |
+
+Auth is gated by `HERMES_SUPERBRAIN_API_KEYS` (comma-separated). When unset, the server runs in open dev mode (no metering). Every request is audit-logged to `audit.log` with timestamp, key prefix, issue hash, resolved flag, duration, error, and quota_exceeded flag.
 
 Rate limit: 60 requests per 60 s per API key.
+
+Subscription and checkout are stubs — wire in your payment processor (Stripe, LemonSqueezy, Paddle, …) in `hermes_superbrain/billing.py` (`create_checkout_session` + webhook calling `set_subscription`).
 
 ## Phase roadmap
 
