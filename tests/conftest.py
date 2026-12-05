@@ -1,0 +1,30 @@
+"""Pytest configuration for hermes-superbrain.
+
+Adds the repo root and the Hermes agent source to sys.path so tests can import
+both the standalone orchestrator and the Hermes plugin.
+"""
+
+import os
+import sys
+
+import pytest
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO_ROOT)
+
+HERMES_AGENT = r"C:\Users\User\AppData\Local\hermes\hermes-agent"
+if HERMES_AGENT not in sys.path:
+    sys.path.insert(0, HERMES_AGENT)
+
+from mock_server import SCENARIO  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def reset_scenario():
+    """Reset mutable mock-scenario state before every test to prevent leakage."""
+    SCENARIO["mode"] = "resolved"
+    SCENARIO["first_synthesize_unresolved"] = False
+    SCENARIO["decompose_payload"] = None
+    SCENARIO["solve_payload"] = None
+    SCENARIO["synthesize_payload"] = None
+    yield
