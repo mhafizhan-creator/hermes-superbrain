@@ -85,6 +85,18 @@ class ResultCache:
         except OSError:
             pass
 
+
+def estimate_tokens(text: str) -> int:
+    """Rough token estimate: ~4 chars per token for English text.
+
+    Zero-dependency approximation — good enough for budgeting without
+    pulling in a tokenizer library.
+    """
+    if not text:
+        return 0
+    return max(1, len(text) // 4)
+
+
 DECOMPOSE_SYSTEM = (
     "You are a decomposition engine. Break a complex issue into the smallest set of "
     "independently solvable sub-tasks that a small local model can actually solve. "
@@ -176,7 +188,8 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 def decompose_issue(base_url: str, model: str, issue: str,
                     max_subtasks: int = _MAX_SUBTASKS,
-                    cache: ResultCache | None = None) -> list[dict[str, Any]]:
+                    cache: ResultCache | None = None,
+                    max_tokens_per_subtask: int | None = None) -> list[dict[str, Any]]:
     cache_key = f"decompose:{model}:{issue}:{max_subtasks}"
     if cache is not None:
         cached = cache.get(cache_key)
@@ -187,7 +200,8 @@ def decompose_issue(base_url: str, model: str, issue: str,
         {"role": "system", "content": DECOMPOSE_SYSTEM},
         {"role": "user", "content": f"Issue: {issue}\\nMax sub-tasks: {max_subtasks}"},
     ]
-    text = _call_model(base_url, model, messages, temperature=0.2)
+    text = _call_model(base_url, model, messages, temperature=0.2,
+                       max_tokens=max_tokens_per_subtask)
     data = _extract_json(text)
     subtasks = data.get("subtasks", [])
     if not isinstance(subtasks, list):
@@ -228,7 +242,8 @@ def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def solve_subtask(base_url: str, model: str, subtask: dict[str, Any],
-                  dep_results: dict, cache: ResultCache | None = None) -> dict[str, Any]:
+                  dep_results: dict, cache: ResultCache | None = None,
+                  max_tokens_per_subtask: int | None = None) -> dict[str, Any]:
     context = "\n".join(
         f"[{dep}] {dep_results[dep]}" for dep in subtask["depends_on"] if dep in dep_results
     ) or "(no dependencies)"
@@ -251,15 +266,18 @@ def solve_subtask(base_url: str, model: str, subtask: dict[str, Any],
         if cached is not None:
             logger.debug("cache hit: solve %s", cache_key[:16])
             return cached
-    text = _call_model(base_url, model, messages, temperature=0.2)
+    text = _call_model(base_url, model, messages, temperature=0.2,
+                       max_tokens=max_tokens_per_subtask)
     result = _extract_json(text)
+    result["tokens_used"] = estimate_tokens(json.dumps(result))
     if cache is not None:
         cache.set(cache_key, result)
     return result
 
 
 def synthesize(base_url: str, model: str, issue: str, solutions: dict,
-               cache: ResultCache | None = None) -> dict[str, Any]:
+               cache: ResultCache | None = None,
+               max_tokens_per_subtask: int | None = None) -> dict[str, Any]:
     combined = "\n".join(f"## {sid}\n{solutions[sid].get('solution', '')}" for sid in solutions)
     messages = [
         {"role": "system", "content": SYNTHESIZE_SYSTEM},
@@ -271,8 +289,10 @@ def synthesize(base_url: str, model: str, issue: str, solutions: dict,
         if cached is not None:
             logger.debug("cache hit: synthesize %s", cache_key[:16])
             return cached
-    text = _call_model(base_url, model, messages, temperature=0.2)
+    text = _call_model(base_url, model, messages, temperature=0.2,
+                       max_tokens=max_tokens_per_subtask)
     result = _extract_json(text)
+    result["tokens_used"] = estimate_tokens(json.dumps(result))
     if cache is not None:
         cache.set(cache_key, result)
     return result
@@ -281,7 +301,8 @@ def synthesize(base_url: str, model: str, issue: str, solutions: dict,
 def resolve_issue(base_url: str, model: str, issue: str, max_depth: int = _MAX_DEPTH,
                   threshold: float = _CONFIDENCE_THRESHOLD,
                   max_subtasks: int = _MAX_SUBTASKS, depth: int = 0,
-                  cache_dir: str | None = None) -> dict[str, Any]:
+                  cache_dir: str | None = None,
+                  max_tokens_per_subtask: int | None = None) -> dict[str, Any]:
     """Decompose -> solve each sub-task -> synthesize; re-decompose gaps up to max_depth."""
     cache = ResultCache(cache_dir)
     if depth > max_depth:
@@ -289,25 +310,32 @@ def resolve_issue(base_url: str, model: str, issue: str, max_depth: int = _MAX_D
             "final_answer": "", "resolved": False, "confidence": 0.0,
             "subtasks": [], "solutions": {},
             "gaps": ["max recursion depth reached"], "depth": depth,
+            "tokens_used": 0,
         }
-    subtasks = decompose_issue(base_url, model, issue, max_subtasks, cache=cache)
+    subtasks = decompose_issue(base_url, model, issue, max_subtasks, cache=cache,
+                               max_tokens_per_subtask=max_tokens_per_subtask)
     if not subtasks:
         return {
             "final_answer": "", "resolved": False, "confidence": 0.0,
             "subtasks": [], "solutions": {},
             "gaps": ["issue could not be decomposed"], "depth": depth,
+            "tokens_used": 0,
         }
     solutions: dict[str, Any] = {}
     for st in subtasks:
-        solutions[st["id"]] = solve_subtask(base_url, model, st, solutions, cache=cache)
-    synthesis = synthesize(base_url, model, issue, solutions, cache=cache)
+        solutions[st["id"]] = solve_subtask(base_url, model, st, solutions, cache=cache,
+                                            max_tokens_per_subtask=max_tokens_per_subtask)
+    synthesis = synthesize(base_url, model, issue, solutions, cache=cache,
+                           max_tokens_per_subtask=max_tokens_per_subtask)
     resolved = bool(synthesis.get("resolved")) and float(synthesis.get("confidence") or 0) >= threshold
     gaps = list(synthesis.get("gaps") or [])
+    tokens_used = sum(s.get("tokens_used", 0) for s in solutions.values()) + synthesis.get("tokens_used", 0)
     if resolved:
         return {
             "final_answer": synthesis.get("final_answer", ""), "resolved": True,
             "confidence": float(synthesis.get("confidence") or 0),
             "subtasks": subtasks, "solutions": solutions, "gaps": [], "depth": depth,
+            "tokens_used": tokens_used,
         }
     if depth < max_depth and gaps:
         gap_issue = (
@@ -315,11 +343,13 @@ def resolve_issue(base_url: str, model: str, issue: str, max_depth: int = _MAX_D
             "\nUnresolved gaps that still need answers: " + "; ".join(gaps)
         )
         return resolve_issue(base_url, model, gap_issue, max_depth, threshold,
-                             max_subtasks, depth + 1, cache_dir=cache_dir)
+                             max_subtasks, depth + 1, cache_dir=cache_dir,
+                             max_tokens_per_subtask=max_tokens_per_subtask)
     return {
         "final_answer": synthesis.get("final_answer", ""), "resolved": False,
         "confidence": float(synthesis.get("confidence") or 0),
         "subtasks": subtasks, "solutions": solutions, "gaps": gaps, "depth": depth,
+        "tokens_used": tokens_used,
     }
 
 
@@ -365,6 +395,7 @@ class DecomposeEngine(ContextEngine):
                     "max_depth": {"type": "integer", "description": "Max re-decomposition rounds for unresolved gaps (default 3)."},
                     "confidence_threshold": {"type": "number", "description": "Minimum confidence to consider the issue resolved (default 0.7)."},
                     "cache_dir": {"type": "string", "description": "Disk cache directory for decompose/solve/synthesize results (default: no cache)."},
+                    "max_tokens_per_subtask": {"type": "integer", "description": "Max tokens per sub-task solution (default: no limit)."},
                 },
                 "required": ["issue"],
             },
@@ -388,8 +419,13 @@ class DecomposeEngine(ContextEngine):
             threshold = _CONFIDENCE_THRESHOLD
         cache_dir = (args or {}).get("cache_dir") or None
         try:
+            max_tokens_per_subtask = int((args or {}).get("max_tokens_per_subtask") or 0) or None
+        except (TypeError, ValueError):
+            max_tokens_per_subtask = None
+        try:
             result = resolve_issue(base_url, model, issue, max_depth, threshold,
-                                   _MAX_SUBTASKS, 0, cache_dir=cache_dir)
+                                   _MAX_SUBTASKS, 0, cache_dir=cache_dir,
+                                   max_tokens_per_subtask=max_tokens_per_subtask)
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:  # fail closed — structured error, never a fabricated answer
             logger.exception("decompose_issue failed")
