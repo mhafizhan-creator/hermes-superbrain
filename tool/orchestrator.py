@@ -18,9 +18,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+logger = logging.getLogger("hermes-superbrain")
 
 
 class LLMError(RuntimeError):
@@ -28,12 +32,34 @@ class LLMError(RuntimeError):
 
 
 class LLMClient:
-    def __init__(self, base_url: str, model: str, timeout: int = 120):
+    def __init__(self, base_url: str, model: str, timeout: int = 120,
+                 retries: int = 3, backoff: float = 1.0):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.retries = retries
+        self.backoff = backoff
 
     def chat(self, messages, temperature: float = 0.2, max_tokens: int = 1500) -> str:
+        last_exc: Exception | None = None
+        for attempt in range(1, self.retries + 1):
+            try:
+                return self._chat_once(messages, temperature, max_tokens)
+            except LLMError as exc:
+                last_exc = exc
+                if attempt < self.retries:
+                    delay = self.backoff * (2 ** (attempt - 1))
+                    logger.warning(
+                        "model call failed (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt, self.retries, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    logger.error("model call failed after %d attempts: %s", self.retries, exc)
+        raise last_exc or LLMError("model call failed with no attempts")
+
+    def _chat_once(self, messages, temperature: float = 0.2,
+                   max_tokens: int = 1500) -> str:
         body = {
             "model": self.model,
             "messages": messages,
@@ -174,8 +200,9 @@ def synthesize(client: LLMClient, issue: str, solutions: dict) -> dict[str, Any]
 class Orchestrator:
     def __init__(self, base_url: str = "http://127.0.0.1:1234", model: str = "local-model",
                  timeout: int = 120, max_depth: int = 3,
-                 confidence_threshold: float = 0.7, max_subtasks: int = 8):
-        self.client = LLMClient(base_url, model, timeout)
+                 confidence_threshold: float = 0.7, max_subtasks: int = 8,
+                 retries: int = 3, backoff: float = 1.0):
+        self.client = LLMClient(base_url, model, timeout, retries, backoff)
         self.max_depth = max_depth
         self.confidence_threshold = confidence_threshold
         self.max_subtasks = max_subtasks
@@ -256,6 +283,10 @@ def main() -> None:
                     help="Max re-decomposition rounds for unresolved gaps.")
     ap.add_argument("--threshold", type=float, default=0.7,
                     help="Minimum confidence to consider the issue resolved.")
+    ap.add_argument("--retries", type=int, default=3,
+                    help="Retry count for transient model failures (default 3).")
+    ap.add_argument("--backoff", type=float, default=1.0,
+                    help="Base backoff seconds between retries (default 1.0).")
     ap.add_argument("--self-test", action="store_true",
                     help="Run a stubbed end-to-end test (no model needed).")
     args = ap.parse_args()
@@ -278,9 +309,12 @@ def main() -> None:
         return
 
     orch = Orchestrator(base_url=args.base_url, model=args.model,
-                        max_depth=args.max_depth, confidence_threshold=args.threshold)
+                        max_depth=args.max_depth,
+                        confidence_threshold=args.threshold,
+                        retries=args.retries, backoff=args.backoff)
     out = orch.resolve(args.issue)
     print(json.dumps(out, indent=2))
+    raise SystemExit(0 if out.get("resolved") else 1)
 
 
 if __name__ == "__main__":
