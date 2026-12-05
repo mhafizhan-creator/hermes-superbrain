@@ -1,0 +1,48 @@
+# hermes superbrain
+
+Make a **small local AI model behave like a much larger one** — not by parameter count, but by how it uses what it has:
+
+**decompose → solve → synthesize → verify**
+
+1. **Decompose** — split a complex issue into the smallest independently solvable sub-tasks, each with concrete acceptance criteria and explicit dependencies.
+2. **Solve** — run sub-tasks in dependency order; each sub-task sees only its dependency results, so a small model never has to hold the whole issue in context.
+3. **Synthesize** — merge all sub-task solutions into one answer that resolves the entire issue.
+4. **Verify & re-decompose gaps** — if any part remains unresolved (or confidence is below threshold), only the gaps are re-decomposed and solved, bounded by `max_depth`.
+
+Delivered as two zero-dependency artifacts:
+
+| Path | What it is |
+|------|-----------|
+| `tool/orchestrator.py` | Standalone CLI that talks to any OpenAI-compatible local server (LM Studio default `http://127.0.0.1:1234`). Stdlib only — no `openai`/`lmstudio` pip required. Self-tests with a deterministic stub. |
+| `plugin/` | Hermes Agent context-engine plugin exposing a `decompose_issue` tool. Activate via `hermes config set context.engine decompose` + `hermes gateway restart`. |
+
+## Quick start — standalone (LM Studio)
+
+```bash
+python tool/orchestrator.py --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
+```
+
+Requires a local OpenAI-compatible server (LM Studio) listening on `127.0.0.1:1234`.
+
+Run the self-test (no model needed):
+
+```bash
+python tool/orchestrator.py --self-test
+```
+
+## Quick start — Hermes plugin
+
+```bash
+hermes config set context.engine decompose
+hermes gateway restart
+```
+
+Then call the `decompose_issue` tool from any chat with `issue` (required), plus optional `model`, `base_url` (default `http://127.0.0.1:1234`), `max_depth` (default 3), `confidence_threshold` (default 0.7). Returns JSON: `{final_answer, resolved, confidence, subtasks, solutions, gaps, depth}`.
+
+## Phase roadmap
+
+See `docs/PHASES.md`. Private first; go public once all phases ship.
+
+## License
+
+MIT — build on it, ship services on it.

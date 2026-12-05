@@ -1,0 +1,287 @@
+"""decompose_tool/orchestrator.py
+
+Orchestrator that makes a SMALL local model behave like a much larger one by
+decomposing complex issues into small-model-solvable sub-tasks, solving each one,
+and synthesizing a complete answer that resolves the whole issue.
+
+Works against any OpenAI-compatible local server (LM Studio default:
+http://127.0.0.1:1234/v1/chat/completions). Zero dependencies (stdlib only).
+
+The "intelligence" is not parameter count; it is:
+  1. Decomposition  - split a complex issue into independently solvable pieces
+  2. Dependency-aware solving - solve pieces in order, feeding prior results forward
+  3. Synthesis + verification - merge solutions into one answer; if unresolved,
+     re-decompose the gaps and repeat (bounded recursion).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import urllib.error
+import urllib.request
+from typing import Any
+
+
+class LLMError(RuntimeError):
+    """Raised when the local model cannot be reached or returns unusable output."""
+
+
+class LLMClient:
+    def __init__(self, base_url: str, model: str, timeout: int = 120):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout = timeout
+
+    def chat(self, messages, temperature: float = 0.2, max_tokens: int = 1500) -> str:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/v1/chat/completions",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.URLError as exc:
+            raise LLMError(f"cannot reach model at {self.base_url}: {exc}") from exc
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise LLMError(f"model returned non-JSON: {raw[:200]!r}") from exc
+        choices = payload.get("choices") or []
+        if not choices:
+            raise LLMError(f"model returned no choices: {raw[:300]!r}")
+        content = (choices[0].get("message") or {}).get("content", "") or ""
+        if not content:
+            raise LLMError("model returned empty content")
+        return content
+
+
+def _extract_json(text: str) -> dict[str, Any]:
+    """Pull the first JSON object out of model output (tolerates markdown fences)."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        cleaned = "\n".join(cleaned.splitlines()[1:]) if "\n" in cleaned else cleaned
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        raise LLMError(f"no JSON object in model output: {cleaned[:200]!r}")
+    return json.loads(cleaned[start : end + 1])
+
+
+DECOMPOSE_SYSTEM = (
+    "You are a decomposition engine. Break a complex issue into the smallest set of "
+    "independently solvable sub-tasks that a small local model can actually solve. "
+    "Return ONLY a JSON object with keys: subtasks (list), overall_plan (string). "
+    "Each subtask: {id, title, description, acceptance_criteria, depends_on (list of ids), confidence}. "
+    "Every subtask must have a concrete acceptance_criteria. Order so dependencies come first. "
+    "If the issue cannot be resolved by solving sub-tasks, return {\"subtasks\": [], \"overall_plan\": \"unresolvable\"}."
+)
+
+SOLVE_SYSTEM = (
+    "You are a small local model solving ONE sub-task. Use ONLY the provided dependency results. "
+    "Return ONLY JSON: {solution, confidence (0-1), resolved (bool), missing_info}. "
+    "If the given information is insufficient, set resolved:false and list missing_info."
+)
+
+SYNTHESIZE_SYSTEM = (
+    "Given the original issue and the solved sub-task solutions, produce one final answer that "
+    "resolves the entire issue. Return ONLY JSON: {final_answer, confidence (0-1), resolved (bool), gaps}. "
+    "If any part of the issue remains unresolved, set resolved:false and list the gaps."
+)
+
+
+def decompose_issue(client: LLMClient, issue: str, max_subtasks: int = 8) -> list[dict[str, Any]]:
+    messages = [
+        {"role": "system", "content": DECOMPOSE_SYSTEM},
+        {"role": "user", "content": f"Issue: {issue}\nMax sub-tasks: {max_subtasks}"},
+    ]
+    text = client.chat(messages, temperature=0.2)
+    data = _extract_json(text)
+    subtasks = data.get("subtasks", [])
+    if not isinstance(subtasks, list):
+        raise LLMError("decompose returned non-list subtasks")
+    clean = []
+    for st in subtasks:
+        clean.append({
+            "id": str(st.get("id") or ""),
+            "title": str(st.get("title") or ""),
+            "description": str(st.get("description") or ""),
+            "acceptance_criteria": str(st.get("acceptance_criteria") or ""),
+            "depends_on": list(st.get("depends_on") or []),
+            "confidence": float(st.get("confidence") or 0.5),
+        })
+    clean = [st for st in clean if st["id"]]
+    return _topological_sort(clean)
+
+
+def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_id = {st["id"]: st for st in subtasks}
+    ordered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def visit(node: str) -> None:
+        if node in seen or node not in by_id:
+            return
+        seen.add(node)
+        for dep in by_id[node]["depends_on"]:
+            visit(dep)
+        ordered.append(by_id[node])
+
+    for st in subtasks:
+        visit(st["id"])
+    return ordered
+
+
+def solve_subtask(client: LLMClient, subtask: dict[str, Any], dep_results: dict) -> dict[str, Any]:
+    context = "\n".join(
+        f"[{dep}] {dep_results[dep]}" for dep in subtask["depends_on"] if dep in dep_results
+    ) or "(no dependencies)"
+    messages = [
+        {"role": "system", "content": SOLVE_SYSTEM},
+        {"role": "user", "content": (
+            f"Sub-task id: {subtask['id']}\n"
+            f"Title: {subtask['title']}\n"
+            f"Description: {subtask['description']}\n"
+            f"Acceptance criteria: {subtask['acceptance_criteria']}\n"
+            f"Dependency results:\n{context}"
+        )},
+    ]
+    text = client.chat(messages, temperature=0.2)
+    return _extract_json(text)
+
+
+def synthesize(client: LLMClient, issue: str, solutions: dict) -> dict[str, Any]:
+    combined = "\n".join(f"## {sid}\n{solutions[sid].get('solution', '')}" for sid in solutions)
+    messages = [
+        {"role": "system", "content": SYNTHESIZE_SYSTEM},
+        {"role": "user", "content": f"Original issue: {issue}\n\nSub-task solutions:\n{combined}"},
+    ]
+    text = client.chat(messages, temperature=0.2)
+    return _extract_json(text)
+
+
+class Orchestrator:
+    def __init__(self, base_url: str = "http://127.0.0.1:1234", model: str = "local-model",
+                 timeout: int = 120, max_depth: int = 3,
+                 confidence_threshold: float = 0.7, max_subtasks: int = 8):
+        self.client = LLMClient(base_url, model, timeout)
+        self.max_depth = max_depth
+        self.confidence_threshold = confidence_threshold
+        self.max_subtasks = max_subtasks
+
+    def resolve(self, issue: str, depth: int = 0) -> dict[str, Any]:
+        """Return {final_answer, resolved, confidence, subtasks, solutions, gaps, depth}."""
+        if depth > self.max_depth:
+            return {
+                "final_answer": "", "resolved": False, "confidence": 0.0,
+                "subtasks": [], "solutions": {},
+                "gaps": ["max recursion depth reached"], "depth": depth,
+            }
+        subtasks = decompose_issue(self.client, issue, self.max_subtasks)
+        if not subtasks:
+            return {
+                "final_answer": "", "resolved": False, "confidence": 0.0,
+                "subtasks": [], "solutions": {},
+                "gaps": ["issue could not be decomposed"], "depth": depth,
+            }
+        solutions: dict[str, Any] = {}
+        for st in subtasks:
+            solutions[st["id"]] = solve_subtask(self.client, st, solutions)
+        synthesis = synthesize(self.client, issue, solutions)
+        resolved = bool(synthesis.get("resolved")) and float(synthesis.get("confidence") or 0) >= self.confidence_threshold
+        gaps = list(synthesis.get("gaps") or [])
+        if resolved:
+            return {
+                "final_answer": synthesis.get("final_answer", ""), "resolved": True,
+                "confidence": float(synthesis.get("confidence") or 0),
+                "subtasks": subtasks, "solutions": solutions, "gaps": [], "depth": depth,
+            }
+        if depth < self.max_depth and gaps:
+            gap_issue = (
+                "Original issue: " + issue +
+                "\nUnresolved gaps that still need answers: " + "; ".join(gaps)
+            )
+            return self.resolve(gap_issue, depth + 1)
+        return {
+            "final_answer": synthesis.get("final_answer", ""), "resolved": False,
+            "confidence": float(synthesis.get("confidence") or 0),
+            "subtasks": subtasks, "solutions": solutions, "gaps": gaps, "depth": depth,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Self-test with a deterministic stub (no live model required).
+# ---------------------------------------------------------------------------
+
+def _stub_chat(self, messages, temperature: float = 0.2, max_tokens: int = 1500) -> str:
+    user = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
+    lu = user.lower()
+    if "decomposition engine" in lu or "max sub-tasks" in lu:
+        return json.dumps({
+            "overall_plan": "split into two solvable parts",
+            "subtasks": [
+                {"id": "a", "title": "Part A", "description": "solve first half",
+                 "acceptance_criteria": "A is answered", "depends_on": [], "confidence": 0.9},
+                {"id": "b", "title": "Part B", "description": "solve second half using A",
+                 "acceptance_criteria": "B is answered", "depends_on": ["a"], "confidence": 0.9},
+            ],
+        })
+    if "Acceptance criteria" in user:
+        sid = "a" if "Sub-task id: a" in user else "b"
+        return json.dumps({"solution": f"solution for {sid}", "confidence": 0.95,
+                           "resolved": True, "missing_info": []})
+    return json.dumps({"final_answer": "final synthesized answer", "confidence": 0.95,
+                       "resolved": True, "gaps": []})
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description="Resolve a complex issue with a small local model via decomposition.")
+    ap.add_argument("--issue", required=False, help="The complex issue to resolve (required unless --self-test).")
+    ap.add_argument("--model", default="local-model", help="Model key served by the local server.")
+    ap.add_argument("--base-url", default="http://127.0.0.1:1234",
+                    help="Local OpenAI-compatible server base URL (LM Studio default 1234).")
+    ap.add_argument("--max-depth", type=int, default=3,
+                    help="Max re-decomposition rounds for unresolved gaps.")
+    ap.add_argument("--threshold", type=float, default=0.7,
+                    help="Minimum confidence to consider the issue resolved.")
+    ap.add_argument("--self-test", action="store_true",
+                    help="Run a stubbed end-to-end test (no model needed).")
+    args = ap.parse_args()
+    if not args.self_test and not args.issue:
+        ap.error("--issue is required unless --self-test is given.")
+
+    if args.self_test:
+        orig = LLMClient.chat
+        LLMClient.chat = _stub_chat
+        try:
+            orch = Orchestrator(max_depth=2, confidence_threshold=0.7)
+            out = orch.resolve("Plan a small product launch end-to-end.")
+            print(json.dumps(out, indent=2))
+            assert out["resolved"] is True, "self-test: expected resolved"
+            assert out["final_answer"], "self-test: expected a final answer"
+            assert len(out["subtasks"]) == 2, "self-test: expected two sub-tasks"
+            print("SELF_TEST_PASS")
+        finally:
+            LLMClient.chat = orig
+        return
+
+    orch = Orchestrator(base_url=args.base_url, model=args.model,
+                        max_depth=args.max_depth, confidence_threshold=args.threshold)
+    out = orch.resolve(args.issue)
+    print(json.dumps(out, indent=2))
+
+
+if __name__ == "__main__":
+    main()
