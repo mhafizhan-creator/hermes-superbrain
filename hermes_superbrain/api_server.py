@@ -167,8 +167,18 @@ def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: s
     """Call cloud AI API with compressed issue to save ~20% tokens."""
     import json as _json
 
-    if provider == "openai":
-        url = "https://api.openai.com/v1/chat/completions"
+    # --- OpenAI-compatible providers (same chat/completions shape) ---
+    OPENAI_COMPATIBLE = {
+        "openai":    "https://api.openai.com/v1/chat/completions",
+        "deepseek":  "https://api.deepseek.com/v1/chat/completions",
+        "nvidia":    "https://integrate.api.nvidia.com/v1/chat/completions",
+        "xai":       "https://api.x.ai/v1/chat/completions",
+        "mistral":   "https://api.mistral.ai/v1/chat/completions",
+        "generic":   body.get("base_url", "https://api.openai.com/v1/chat/completions").rstrip("/") + "/chat/completions",
+    }
+
+    if provider in OPENAI_COMPATIBLE:
+        url = OPENAI_COMPATIBLE[provider]
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -179,6 +189,12 @@ def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: s
             "max_tokens": body.get("max_tokens", 500),
             "temperature": body.get("temperature", 0.7),
         }
+        # NVIDIA NIM may need extra fields; passthrough any user-supplied overrides
+        for k in ("top_p", "stream", "seed"):
+            if k in body:
+                payload[k] = body[k]
+
+    # --- Anthropic (different shape) ---
     elif provider == "anthropic":
         url = "https://api.anthropic.com/v1/messages"
         headers = {
@@ -191,8 +207,37 @@ def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: s
             "max_tokens": body.get("max_tokens", 500),
             "messages": [{"role": "user", "content": compressed_issue}],
         }
+
+    # --- Google Gemini (key as query param, different shape) ---
+    elif provider == "gemini":
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        headers = {
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "contents": [{"parts": [{"text": compressed_issue}]}],
+            "generationConfig": {
+                "maxOutputTokens": body.get("max_tokens", 500),
+                "temperature": body.get("temperature", 0.7),
+            },
+        }
+
+    # --- Cohere (different shape) ---
+    elif provider == "cohere":
+        url = "https://api.cohere.ai/v1/chat"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "message": compressed_issue,
+            "max_tokens": body.get("max_tokens", 500),
+            "temperature": body.get("temperature", 0.7),
+        }
+
     else:
-        raise ValueError(f"Unsupported cloud provider: {provider}")
+        raise ValueError(f"Unsupported cloud provider: {provider}. Supported: {', '.join(sorted(OPENAI_COMPATIBLE.keys()) + ['anthropic', 'gemini', 'cohere'])}")
 
     req = urllib.request.Request(
         url,
@@ -305,6 +350,12 @@ def main() -> None:
                 provider = body.get("provider", "local").lower()
                 model = body.get("model", "qwen3.5-9b")
 
+                # Supported cloud AI providers with compression (~20% token savings)
+                CLOUD_PROVIDERS = {
+                    "openai", "deepseek", "nvidia", "xai", "mistral",
+                    "anthropic", "gemini", "cohere", "generic",
+                }
+
                 # Local-first routing: LM Studio / Ollama
                 if provider == "local":
                     local_url = os.getenv("HERMES_SUPERBRAIN_LOCAL_URL", "")
@@ -333,7 +384,7 @@ def main() -> None:
                     raise ValueError("_handle_decompose returned non-dict")
 
                 # Cloud AI API routing with compression applied (~20% token savings)
-                elif provider in ("openai", "anthropic"):
+                elif provider in CLOUD_PROVIDERS:
                     cloud_key = body.get("cloud_api_key") or os.getenv("CLOUD_API_KEY", "")
                     if not cloud_key:
                         raise ValueError("cloud_api_key required for cloud provider")

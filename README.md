@@ -110,7 +110,7 @@ flowchart TD
 |---|---|---|
 | **Stack** | Hermes + LM Studio / Ollama + cloud AI APIs | Hermes + cloud AI APIs |
 | **Local AI** | Yes (LM Studio / Ollama) | Yes |
-| **Cloud AI APIs** | Yes (OpenAI, Anthropic) with compression | Yes |
+| **Cloud AI APIs** | Yes (OpenAI, DeepSeek, NVIDIA, xAI, Mistral, Anthropic, Gemini, Cohere, generic OpenAI-compatible) with compression | Yes |
 | **Cloud token savings (~20%)** | Yes — `compress_issue` applied to remote calls | Yes |
 | **License keys** | Not required | RM10 / RM20 / RM50 per month tiers |
 | **Machine fingerprint binding** | Optional | Yes — non-transferable keys, 7-day grace unlock |
@@ -118,7 +118,7 @@ flowchart TD
 | **Multi-key tier enforcement** | No | Yes — 1 / 2–5 / 5–15 keys |
 | **Cost** | FREE forever | Subscription |
 
-**Local-first by default.** Cloud-backed calls are opt-in — set `CLOUD_API_KEY` and use `provider: "openai"` or `provider: "anthropic"` in your request. The license service (`src/`) validates keys against a local SQLite store with fingerprint binding; dev mode (`HERMES_SUPERBRAIN_DEV_MODE=1`) bypasses enforcement for testing.
+**Local-first by default.** Cloud-backed calls are opt-in — set `CLOUD_API_KEY` and use `provider: "openai"`, `"deepseek"`, `"nvidia"`, `"xai"`, `"mistral"`, `"anthropic"`, `"gemini"`, `"cohere"`, or `"generic"` in your request. For `"generic"`, also supply `base_url` pointing to any OpenAI-compatible endpoint.
 
 See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
 
