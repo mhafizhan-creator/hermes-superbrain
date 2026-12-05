@@ -26,12 +26,16 @@ Private first, public after all phases ship. Pay-services consideration comes af
 - MCP server (`hermes_superbrain/mcp_server.py`) exposing `decompose_issue` via stdio JSON-RPC 2.0 — works with Cursor, Cline, Codex, VS Code.
 - Zero dependencies (stdlib only).
 
-## Phase 5 — Public + pay services
-- Flip repo to public.
-- Free tier: self-hosted CLI + Hermes plugin.
-- Pay tier: hosted decomposition API, per-sub-task or per-issue pricing, team workspaces, audit logs.
-- Docs site + onboarding.
+## Phase 5 — Public + pay services (SHIPPED)
+- Repo flipped to public: `https://github.com/mhafizhan-creator/hermes-superbrain`
+- Hosted decomposition API (`hermes_superbrain/api_server.py`): `POST /v1/decompose`, `GET /health`
+- API-key auth via `HERMES_SUPERBRAIN_API_KEYS` env var (pay-tier gate)
+- Rate limiting per key (60 req / 60 s window)
+- Audit logging to `audit.log` (timestamp, key prefix, issue hash, resolved, duration, error)
+- Zero dependencies (stdlib only)
+- CLI entry point: `hermes-superbrain-api`
 
 ## Phase >5
 - Multi-model decomposition (different sub-tasks routed to different model sizes/costs).
 - Human-in-the-loop approval gates between sub-tasks.
+- Team workspaces, per-sub-task / per-issue pricing, docs site + onboarding.

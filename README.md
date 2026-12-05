@@ -64,9 +64,44 @@ max_tokens_per_subtask: 500
 
 CLI flags always override config file values.
 
+## Hosted decomposition API (pay tier)
+
+Serve `hermes-superbrain` as an HTTP API for remote clients and pay-tier usage:
+
+```bash
+# With API-key auth (pay tier)
+export HERMES_SUPERBRAIN_API_KEYS="key1,key2"
+hermes-superbrain-api --port 8765
+
+# Dev mode (no auth, open to all)
+hermes-superbrain-api
+```
+
+Endpoints:
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/health` | Health check |
+| `POST` | `/v1/decompose` | Resolve an issue via decomposition |
+
+Example request:
+
+```bash
+curl -X POST http://127.0.0.1:8765/v1/decompose \
+  -H "Authorization: Bearer <api_key>" \
+  -H "Content-Type: application/json" \
+  -d '{"issue": "Plan a small product launch end-to-end.", "model": "qwen3.5-9b"}'
+```
+
+Returns: `{final_answer, resolved, confidence, subtasks, solutions, gaps, depth, tokens_used}`.
+
+Auth is gated by `HERMES_SUPERBRAIN_API_KEYS` (comma-separated). When unset, the server runs in open dev mode. Every request is audit-logged to `audit.log` with timestamp, key prefix, issue hash, resolved flag, duration, and error.
+
+Rate limit: 60 requests per 60 s per API key.
+
 ## Phase roadmap
 
-See `docs/PHASES.md`. Private first; go public once all phases ship.
+See `docs/PHASES.md`. All phases shipped; repo is public.
 
 ## License
 
