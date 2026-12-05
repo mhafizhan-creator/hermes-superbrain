@@ -9,16 +9,22 @@ Make a **small local AI model behave like a much larger one** — not by paramet
 3. **Synthesize** — merge all sub-task solutions into one answer that resolves the entire issue.
 4. **Verify & re-decompose gaps** — if any part remains unresolved (or confidence is below threshold), only the gaps are re-decomposed and solved, bounded by `max_depth`.
 
-Delivered as two zero-dependency artifacts:
+Delivered as two artifacts:
 
 | Path | What it is |
 |------|-----------|
 | `tool/orchestrator.py` | Standalone CLI that talks to any OpenAI-compatible local server (LM Studio default `http://127.0.0.1:1234`). Stdlib only — no `openai`/`lmstudio` pip required. Self-tests with a deterministic stub. |
 | `plugin/` | Hermes Agent context-engine plugin exposing a `decompose_issue` tool. Activate via `hermes config set context.engine decompose` + `hermes gateway restart`. |
 
+Packaged as `hermes-superbrain` (pip-installable, `hermes-superbrain` CLI entry point) with Rich-formatted output and YAML config file support.
+
 ## Quick start — standalone (LM Studio)
 
 ```bash
+# Via pip package (Rich CLI, config file, progress spinner)
+hermes-superbrain --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
+
+# Or directly from the repo
 python tool/orchestrator.py --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
 ```
 
@@ -27,6 +33,8 @@ Requires a local OpenAI-compatible server (LM Studio) listening on `127.0.0.1:12
 Run the self-test (no model needed):
 
 ```bash
+hermes-superbrain --self-test
+# or
 python tool/orchestrator.py --self-test
 ```
 
@@ -37,7 +45,24 @@ hermes config set context.engine decompose
 hermes gateway restart
 ```
 
-Then call the `decompose_issue` tool from any chat with `issue` (required), plus optional `model`, `base_url` (default `http://127.0.0.1:1234`), `max_depth` (default 3), `confidence_threshold` (default 0.7). Returns JSON: `{final_answer, resolved, confidence, subtasks, solutions, gaps, depth}`.
+Then call the `decompose_issue` tool from any chat with `issue` (required), plus optional `model`, `base_url` (default `http://127.0.0.1:1234`), `max_depth` (default 3), `confidence_threshold` (default 0.7), `cache_dir`, and `max_tokens_per_subtask`. Returns JSON: `{final_answer, resolved, confidence, subtasks, solutions, gaps, depth, tokens_used}`.
+
+The plugin also exposes `get_config_schema()` for `hermes memory setup`: `model`, `base_url`, `cache_dir`, `max_depth`, `confidence_threshold`, `max_tokens_per_subtask`.
+
+## Config file
+
+Create `~/.config/hermes-superbrain/config.yaml`:
+
+```yaml
+model: qwen3.5-9b
+base_url: http://127.0.0.1:1234
+cache_dir: ~/.cache/hermes-superbrain
+max_depth: 3
+confidence_threshold: 0.7
+max_tokens_per_subtask: 500
+```
+
+CLI flags always override config file values.
 
 ## Phase roadmap
 

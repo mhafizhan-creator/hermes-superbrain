@@ -401,6 +401,44 @@ class DecomposeEngine(ContextEngine):
             },
         }]
 
+    def get_config_schema(self) -> list[dict[str, Any]]:
+        """Setup fields for ``hermes memory setup`` — configure the local model server."""
+        return [{
+            "key": "model",
+            "description": "Model key served by the local OpenAI-compatible server (LM Studio).",
+            "type": "text",
+            "default": "local-model",
+        }, {
+            "key": "base_url",
+            "description": "Base URL of the local OpenAI-compatible server (LM Studio default http://127.0.0.1:1234).",
+            "type": "text",
+            "default": "http://127.0.0.1:1234",
+        }, {
+            "key": "cache_dir",
+            "description": "Disk cache directory for decompose/solve/synthesize results (default: no cache).",
+            "type": "text",
+            "default": "",
+        }, {
+            "key": "max_depth",
+            "description": "Max re-decomposition rounds for unresolved gaps.",
+            "type": "integer",
+            "default": 3,
+            "minimum": 0,
+        }, {
+            "key": "confidence_threshold",
+            "description": "Minimum confidence (0-1) to consider the issue resolved.",
+            "type": "number",
+            "default": 0.7,
+            "minimum": 0,
+            "maximum": 1,
+        }, {
+            "key": "max_tokens_per_subtask",
+            "description": "Max tokens per sub-task solution (default: no limit).",
+            "type": "integer",
+            "default": 0,
+            "minimum": 0,
+        }]
+
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
         if tool_name != "decompose_issue":
             return json.dumps({"error": f"Unknown tool: {tool_name}"})

@@ -3,9 +3,16 @@ name = "hermes-superbrain"
 version = "1.0.0"
 description = "Make small local AI models behave like larger ones via decompose → solve → synthesize → verify"
 requires-python = ">=3.9"
+dependencies = [
+    "PyYAML>=6.0",
+    "rich>=13.0",
+]
 
 [project.optional-dependencies]
 test = ["pytest>=7.0"]
+
+[project.scripts]
+hermes-superbrain = "hermes_superbrain.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
