@@ -17,8 +17,10 @@ The "intelligence" is not parameter count; it is:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
+import os
 import time
 import urllib.error
 import urllib.request
@@ -29,6 +31,49 @@ logger = logging.getLogger("hermes-superbrain")
 
 class LLMError(RuntimeError):
     """Raised when the local model cannot be reached or returns unusable output."""
+
+
+class ResultCache:
+    """Disk-backed JSON cache keyed on a sha256 of the cache key string.
+
+    Fail-closed: any read/write error is silently ignored so a missing or
+    corrupt cache never breaks a run.
+    """
+
+    def __init__(self, cache_dir: str | None = None):
+        self.cache_dir = cache_dir
+        self.enabled = bool(cache_dir)
+        if self.enabled:
+            try:
+                os.makedirs(cache_dir, exist_ok=True)
+            except OSError:
+                self.enabled = False
+
+    @staticmethod
+    def _hash(key: str) -> str:
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+    def _path(self, key: str) -> str:
+        return os.path.join(self.cache_dir, f"{self._hash(key)}.json")  # type: ignore[arg-type]
+
+    def get(self, key: str) -> Any | None:
+        if not self.enabled:
+            return None
+        try:
+            with open(self._path(key), encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data.get("value")
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return None
+
+    def set(self, key: str, value: Any) -> None:
+        if not self.enabled:
+            return
+        try:
+            with open(self._path(key), "w", encoding="utf-8") as fh:
+                json.dump({"key": key, "value": value, "ts": time.time()}, fh)
+        except OSError:
+            pass
 
 
 class LLMClient:
@@ -127,10 +172,17 @@ SYNTHESIZE_SYSTEM = (
 )
 
 
-def decompose_issue(client: LLMClient, issue: str, max_subtasks: int = 8) -> list[dict[str, Any]]:
+def decompose_issue(client: LLMClient, issue: str, max_subtasks: int = 8,
+                    cache: ResultCache | None = None) -> list[dict[str, Any]]:
+    cache_key = f"decompose:{client.model}:{issue}:{max_subtasks}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            logger.debug("cache hit: decompose %s", cache_key[:16])
+            return cached
     messages = [
         {"role": "system", "content": DECOMPOSE_SYSTEM},
-        {"role": "user", "content": f"Issue: {issue}\nMax sub-tasks: {max_subtasks}"},
+        {"role": "user", "content": f"Issue: {issue}\\nMax sub-tasks: {max_subtasks}"},
     ]
     text = client.chat(messages, temperature=0.2)
     data = _extract_json(text)
@@ -148,7 +200,10 @@ def decompose_issue(client: LLMClient, issue: str, max_subtasks: int = 8) -> lis
             "confidence": float(st.get("confidence") or 0.5),
         })
     clean = [st for st in clean if st["id"]]
-    return _topological_sort(clean)
+    ordered = _topological_sort(clean)
+    if cache is not None:
+        cache.set(cache_key, ordered)
+    return ordered
 
 
 def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -169,7 +224,8 @@ def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
-def solve_subtask(client: LLMClient, subtask: dict[str, Any], dep_results: dict) -> dict[str, Any]:
+def solve_subtask(client: LLMClient, subtask: dict[str, Any], dep_results: dict,
+                  cache: ResultCache | None = None) -> dict[str, Any]:
     context = "\n".join(
         f"[{dep}] {dep_results[dep]}" for dep in subtask["depends_on"] if dep in dep_results
     ) or "(no dependencies)"
@@ -183,26 +239,49 @@ def solve_subtask(client: LLMClient, subtask: dict[str, Any], dep_results: dict)
             f"Dependency results:\n{context}"
         )},
     ]
+    dep_hash = ResultCache._hash("|".join(
+        f"{dep}:{dep_results.get(dep, '')}" for dep in sorted(subtask["depends_on"])
+    ))
+    cache_key = f"solve:{client.model}:{subtask['id']}:{subtask['description']}:{dep_hash}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            logger.debug("cache hit: solve %s", cache_key[:16])
+            return cached
     text = client.chat(messages, temperature=0.2)
-    return _extract_json(text)
+    result = _extract_json(text)
+    if cache is not None:
+        cache.set(cache_key, result)
+    return result
 
 
-def synthesize(client: LLMClient, issue: str, solutions: dict) -> dict[str, Any]:
+def synthesize(client: LLMClient, issue: str, solutions: dict,
+               cache: ResultCache | None = None) -> dict[str, Any]:
     combined = "\n".join(f"## {sid}\n{solutions[sid].get('solution', '')}" for sid in solutions)
     messages = [
         {"role": "system", "content": SYNTHESIZE_SYSTEM},
         {"role": "user", "content": f"Original issue: {issue}\n\nSub-task solutions:\n{combined}"},
     ]
+    cache_key = f"synthesize:{client.model}:{issue}:{ResultCache._hash(json.dumps(solutions, sort_keys=True))}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            logger.debug("cache hit: synthesize %s", cache_key[:16])
+            return cached
     text = client.chat(messages, temperature=0.2)
-    return _extract_json(text)
+    result = _extract_json(text)
+    if cache is not None:
+        cache.set(cache_key, result)
+    return result
 
 
 class Orchestrator:
     def __init__(self, base_url: str = "http://127.0.0.1:1234", model: str = "local-model",
                  timeout: int = 120, max_depth: int = 3,
                  confidence_threshold: float = 0.7, max_subtasks: int = 8,
-                 retries: int = 3, backoff: float = 1.0):
+                 retries: int = 3, backoff: float = 1.0, cache_dir: str | None = None):
         self.client = LLMClient(base_url, model, timeout, retries, backoff)
+        self.cache = ResultCache(cache_dir)
         self.max_depth = max_depth
         self.confidence_threshold = confidence_threshold
         self.max_subtasks = max_subtasks
@@ -215,7 +294,7 @@ class Orchestrator:
                 "subtasks": [], "solutions": {},
                 "gaps": ["max recursion depth reached"], "depth": depth,
             }
-        subtasks = decompose_issue(self.client, issue, self.max_subtasks)
+        subtasks = decompose_issue(self.client, issue, self.max_subtasks, cache=self.cache)
         if not subtasks:
             return {
                 "final_answer": "", "resolved": False, "confidence": 0.0,
@@ -224,8 +303,8 @@ class Orchestrator:
             }
         solutions: dict[str, Any] = {}
         for st in subtasks:
-            solutions[st["id"]] = solve_subtask(self.client, st, solutions)
-        synthesis = synthesize(self.client, issue, solutions)
+            solutions[st["id"]] = solve_subtask(self.client, st, solutions, cache=self.cache)
+        synthesis = synthesize(self.client, issue, solutions, cache=self.cache)
         resolved = bool(synthesis.get("resolved")) and float(synthesis.get("confidence") or 0) >= self.confidence_threshold
         gaps = list(synthesis.get("gaps") or [])
         if resolved:
@@ -287,6 +366,8 @@ def main() -> None:
                     help="Retry count for transient model failures (default 3).")
     ap.add_argument("--backoff", type=float, default=1.0,
                     help="Base backoff seconds between retries (default 1.0).")
+    ap.add_argument("--cache-dir", default=None,
+                    help="Disk cache directory for decompose/solve/synthesize results (default: no cache).")
     ap.add_argument("--self-test", action="store_true",
                     help="Run a stubbed end-to-end test (no model needed).")
     args = ap.parse_args()
@@ -311,7 +392,8 @@ def main() -> None:
     orch = Orchestrator(base_url=args.base_url, model=args.model,
                         max_depth=args.max_depth,
                         confidence_threshold=args.threshold,
-                        retries=args.retries, backoff=args.backoff)
+                        retries=args.retries, backoff=args.backoff,
+                        cache_dir=args.cache_dir)
     out = orch.resolve(args.issue)
     print(json.dumps(out, indent=2))
     raise SystemExit(0 if out.get("resolved") else 1)
