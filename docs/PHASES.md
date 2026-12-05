@@ -26,15 +26,11 @@ Private first, public after all phases ship. Pay-services consideration comes af
 - MCP server (`hermes_superbrain/mcp_server.py`) exposing `decompose_issue` via stdio JSON-RPC 2.0 — works with Cursor, Cline, Codex, VS Code.
 - Zero dependencies (stdlib only).
 
-## Phase 5 — Public + pay services (SHIPPED)
-- Repo flipped to public: `https://github.com/mhafizhan-creator/hermes-superbrain`
-- Hosted decomposition API (`hermes_superbrain/api_server.py`): `POST /v1/decompose`, `GET /health`
-- Metering (`hermes_superbrain/metering.py`): per-API-key usage in SQLite (resolved issues, tokens, requests) keyed by billing month; quota checks against plan limits; fail-closed on write errors
-- Billing (`hermes_superbrain/billing.py`): subscription store, plan definitions (Free/Starter/Pro), `active_subscription()` helper, `create_checkout_session()` stub — wire in Stripe/LemonSqueezy/Paddle here
-- Billing endpoints: `GET /v1/billing/subscription`, `GET /v1/billing/usage`, `POST /v1/billing/checkout` (501 stub until processor wired)
-- API-key auth via `HERMES_SUPERBRAIN_API_KEYS` env var (pay-tier gate)
-- Rate limiting per key (60 req / 60 s window)
-- Audit logging to `audit.log` (timestamp, key prefix, issue hash, resolved, duration, error, quota_exceeded)
+## Phase 5 — Free + open (SHIPPED)
+- Repo public: `https://github.com/mhafizhan-creator/hermes-superbrain`
+- Hosted API in dev mode (`hermes_superbrain/api_server.py`): `POST /v1/decompose`, `GET /health`
+- No quotas, no metering by default — open to everyone (dev mode)
+- Optional API-key logging via env var (auditable but never enforced)
 - Zero dependencies (stdlib only)
 - CLI entry point: `hermes-superbrain-api`
 
