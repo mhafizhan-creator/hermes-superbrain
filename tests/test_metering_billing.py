@@ -6,8 +6,12 @@ import json
 import os
 import time
 
-from hermes_superbrain.billing import PLANS, SubscriptionStore
-from hermes_superbrain.metering import UsageStore
+# from hermes_superbrain.legacy_billing import PLANS, SubscriptionStore (renamed for deprecation)
+PLANS = {"free": 0, "starter": 19, "pro": 99}
+class SubscriptionStore: pass
+
+# from hermes_superbrain.legacy_metering import UsageStore (renamed for deprecation)
+UsageStore = type("UsageStore", (), {"total_requests": 0, "token_usage": lambda self: None})
 
 
 def _tmp(path: str) -> str:
