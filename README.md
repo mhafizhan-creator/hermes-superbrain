@@ -64,42 +64,15 @@ max_tokens_per_subtask: 500
 
 CLI flags always override config file values.
 
-## Hosted API (dev mode)
-
-Serve `hermes-superbrain` as an HTTP API for remote clients and open usage:
-
-```bash
-# With optional API-key logging (dev mode — not enforced, free to all)
-export HERMES_SUPERBRAIN_API_KEYS="key1,key2"
-hermes-superbrain-api --port 8765
-
-# Or completely open — no auth, no metering
-hermes-superbrain-api
-```
-
-Endpoints:
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/health` | Health check (no auth) |
-| `POST` | `/v1/decompose` | Resolve an issue via decomposition (dev mode — no gating) |
-
-Example request:
-
-```bash
-curl -X POST http://127.0.0.1:8765/v1/decompose \
-  -H "Content-Type: application/json" \
-  -d '{"issue": "Plan a small product launch end-to-end.", "model": "qwen3.5-9b"}'
-```
-
-Returns: `{final_answer, resolved, confidence, subtasks, solutions, gaps, depth, tokens_used}`.
-
-In dev mode (no auth), every request is audit-logged to `audit.log` with timestamp, model hash, and duration — no quotas or restrictions. Rate limit advisory: 60 requests per 60 s window (not enforced in dev mode).
-
-## Phase roadmap
-
-See `docs/PHASES.md`. All phases shipped; repo is public.
 
 ## License
 
 MIT — build on it, ship services on it.
+## Pricing model (zero friction)
+
+| Model type | Cost | Notes |
+|------------|------|-------|
+| **Hermes + LM Studio / Ollama / local GPU** | FREE forever | No API keys, no quotas. Everything in this repo is free for this stack. |
+| **Cloud AI APIs via gateway mode** | Per-request metering (optional) | When you hit remote endpoints through the hosted API server, usage is tracked per-call and billed at publish rates (OpenAI/Anthropic pricing). No subscription fees, no hidden tiers. |
+
+The line is deliberate: keep local-first completely open while making it trivial to monetize cloud-backed deployments. Use `hermes-superbrain-api` in production with optional billing keys wired only when needed.

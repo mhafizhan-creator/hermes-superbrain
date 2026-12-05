@@ -26,15 +26,15 @@ Private first, public after all phases ship. Pay-services consideration comes af
 - MCP server (`hermes_superbrain/mcp_server.py`) exposing `decompose_issue` via stdio JSON-RPC 2.0 — works with Cursor, Cline, Codex, VS Code.
 - Zero dependencies (stdlib only).
 
-## Phase 5 — Free + open (SHIPPED)
-- Repo public: `https://github.com/mhafizhan-creator/hermes-superbrain`
-- Hosted API in dev mode (`hermes_superbrain/api_server.py`): `POST /v1/decompose`, `GET /health`
-- No quotas, no metering by default — open to everyone (dev mode)
-- Optional API-key logging via env var (auditable but never enforced)
-- Zero dependencies (stdlib only)
-- CLI entry point: `hermes-superbrain-api`
-
 ## Phase >5
 - Multi-model decomposition (different sub-tasks routed to different model sizes/costs).
 - Human-in-the-loop approval gates between sub-tasks.
 - Team workspaces, per-sub-task / per-issue pricing, docs site + onboarding.
+## Phase 5 — Free Hermes + Paid Cloud Gateways (SHIPPED)
+
+| Stack | Pricing |
+|-------|--------|
+| **Hermes + LM Studio / Ollama / local GPU** | FREE forever. Zero API keys, zero quotas. Everything in this repo is free for this stack. |
+| **Cloud AI APIs via gateway mode** | Per-request metering (optional). When you hit remote endpoints through the hosted API server (`hermes-superbrain-api`), usage is tracked per-call and billed at publish rates (OpenAI/Anthropic pricing). No subscription fees, no hidden tiers. |
+
+The line is deliberate: keep local-first completely open while making it trivial to monetize cloud-backed deployments. Use `hermes-superbrain-api` in production with optional billing keys wired only when needed.
