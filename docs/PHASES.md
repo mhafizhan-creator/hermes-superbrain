@@ -22,10 +22,9 @@ Private first, public after all phases ship. Pay-services consideration comes af
 - Config file support (`~/.config/hermes-superbrain/config.yaml`) instead of CLI flags only.
 - Hermes plugin `get_config_schema()` so `hermes memory setup` can configure model/base_url.
 
-## Phase 4 — Ecosystem
-- LM Studio plugin wrapper (LM Studio's own plugin system) so the same decomposition runs inside LM Studio UI.
-- MCP server exposing `decompose_issue` for any MCP client (Cursor, Cline, Codex, VS Code).
-- OpenAI-compatible proxy endpoint so any client can call `POST /v1/decompose`.
+## Phase 4 — Ecosystem (SHIPPED)
+- MCP server (`hermes_superbrain/mcp_server.py`) exposing `decompose_issue` via stdio JSON-RPC 2.0 — works with Cursor, Cline, Codex, VS Code.
+- Zero dependencies (stdlib only).
 
 ## Phase 5 — Public + pay services
 - Flip repo to public.
