@@ -1,4 +1,4 @@
-"""Pytest configuration for hermes-superbrain.
+"""Pytest configuration for superbrain.
 
 Adds the repo root and the Hermes agent source to sys.path so tests can import
 both the standalone orchestrator and the Hermes plugin.

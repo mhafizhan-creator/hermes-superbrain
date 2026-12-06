@@ -1,11 +1,11 @@
-"""hermes-superbrain: make small local AI models behave like larger ones.
+"""superbrain: make small local AI models behave like larger ones.
 
 Decompose a complex issue into small-model-solvable sub-tasks, solve each one,
 synthesize one answer that resolves the whole issue, then re-decompose any
 unresolved gaps.
 
 Public API:
-    from hermes_superbrain import Orchestrator, LLMClient, ResultCache
+    from superbrain import Orchestrator, LLMClient, ResultCache
     out = Orchestrator().resolve("Plan a product launch end-to-end.")
 """
 

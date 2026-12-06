@@ -1,4 +1,4 @@
-"""Usage metering for hermes superbrain pay tier.
+"""Usage metering for superbrain pay tier.
 
 Tracks per-API-key usage: resolved issues count, tokens used, and request count.
 Stored in SQLite (WAL mode, single writer). Fail-closed: if metering can't
@@ -18,9 +18,9 @@ import threading
 import time
 from typing import Any
 
-logger = logging.getLogger("hermes-superbrain.metering")
+logger = logging.getLogger("superbrain.metering")
 
-_DEFAULT_DB_PATH = os.path.expanduser("~/.hermes-superbrain/billing.db")
+_DEFAULT_DB_PATH = os.path.expanduser("~/.superbrain/billing.db")
 
 # Plan limits. ``max_resolved_issues`` and ``max_tokens`` are per billing
 # period (month). ``None`` means unlimited.

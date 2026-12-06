@@ -1,6 +1,6 @@
 # Roadmap — Paid Features Coming Soon
 
-hermes-superbrain is **free forever** for local-first use (Hermes + LM Studio / Ollama / local GPU). The following paid features are planned for a future release. None of them are in this repository.
+superbrain is **free forever** for local-first use (Hermes + LM Studio / Ollama / local GPU). The following paid features are planned for a future release. None of them are in this repository.
 
 ## Planned paid tier (not yet released)
 
@@ -15,7 +15,7 @@ hermes-superbrain is **free forever** for local-first use (Hermes + LM Studio / 
 ## What's free (in this repo)
 
 - `decompose → solve → synthesize → verify` pipeline for local models
-- `hermes-superbrain-api` HTTP server (`/health`, `/v1/decompose`)
+- `superbrain-api` HTTP server (`/health`, `/v1/decompose`)
 - Hermes Agent context-engine plugin (`decompose_issue` tool)
 - Token-saving compression on `compress_issue` (~20% on realistic decompose inputs)
 - SQLite result cache with disk-backed storage

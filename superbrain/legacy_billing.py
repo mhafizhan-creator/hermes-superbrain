@@ -1,4 +1,4 @@
-"""Billing and subscription layer for hermes superbrain pay tier.
+"""Billing and subscription layer for superbrain pay tier.
 
 Subscription status is intentionally a stub: this file defines where you plug
 in your payment processor (Stripe, LemonSqueezy, Paddle, etc.). The default
@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-logger = logging.getLogger("hermes-superbrain.billing")
+logger = logging.getLogger("superbrain.billing")
 
 # Plan limits. ``max_resolved_issues`` and ``max_tokens`` are per billing
 # period (month). ``None`` means unlimited.
@@ -44,7 +44,7 @@ PLANS: dict[str, dict[str, Any]] = {
     },
 }
 
-_DEFAULT_SUBS_FILE = os.path.expanduser("~/.hermes-superbrain/subscriptions.json")
+_DEFAULT_SUBS_FILE = os.path.expanduser("~/.superbrain/subscriptions.json")
 
 # Keys that should have active subscriptions but aren't in the subs file.
 # Comma-separated, e.g. "key_a,key_b". Dev-only fallback.

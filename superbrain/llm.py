@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-logger = logging.getLogger("hermes-superbrain")
+logger = logging.getLogger("superbrain")
 
 
 class LLMError(RuntimeError):

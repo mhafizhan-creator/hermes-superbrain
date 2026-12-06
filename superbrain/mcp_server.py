@@ -8,16 +8,16 @@ Methods:
   - tools/call  (name: decompose_issue)
 
 Usage:
-  python -m hermes_superbrain.mcp_server
+  python -m superbrain.mcp_server
 
 Configure in your MCP client (e.g. Cursor / Cline / VS Code):
 
 {
   "mcpServers": {
-    "hermes-superbrain": {
+    "superbrain": {
       "command": "python",
-      "args": ["-m", "hermes_superbrain.mcp_server"],
-      "cwd": "/path/to/hermes-superbrain"
+      "args": ["-m", "superbrain.mcp_server"],
+      "cwd": "/path/to/superbrain"
     }
   }
 }
@@ -32,7 +32,7 @@ from typing import Any
 
 from .orchestrator import Orchestrator
 
-logger = logging.getLogger("hermes-superbrain.mcp")
+logger = logging.getLogger("superbrain.mcp")
 
 
 def _send(obj: Any) -> None:
@@ -143,7 +143,7 @@ def main() -> None:
                     {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "hermes-superbrain", "version": "1.0.0"},
+                        "name": "superbrain", "version": "1.0.0"
                     },
                 )
             )

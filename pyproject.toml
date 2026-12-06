@@ -1,5 +1,5 @@
 [project]
-name = "hermes-superbrain"
+name = "superbrain"
 version = "1.0.0"
 description = "Make small local AI models behave like larger ones via decompose → solve → synthesize → verify"
 requires-python = ">=3.9"
@@ -12,8 +12,8 @@ dependencies = [
 test = ["pytest>=7.0"]
 
 [project.scripts]
-hermes-superbrain = "hermes_superbrain.cli:main"
-hermes-superbrain-api = "hermes_superbrain.api_server:main"
+superbrain = "superbrain.cli:main"
+superbrain-api = "superbrain.api_server:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -22,4 +22,4 @@ python_functions = "test_*"
 addopts = "-q"
 
 [tool.setuptools.packages.find]
-include = ["hermes_superbrain*"]
+include = ["superbrain*"]

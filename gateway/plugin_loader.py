@@ -14,4 +14,4 @@ def register_plugin(plugin_id, entry_point=None):
 register_plugin("decompose", entry_point="context.engine")
 
 # --- Paid tier (future): license service placeholder, not yet enforced ---
-register_plugin("hermes-superbrain-license-service")
+register_plugin("superbrain-license-service")

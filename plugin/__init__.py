@@ -1,4 +1,4 @@
-"""Hermes context-engine plugin: decompose.
+"""superbrain context-engine plugin: decompose.
 
 Exposes the ``decompose_issue`` tool: breaks a complex issue into small-model-solvable
 sub-tasks, solves each one against a local OpenAI-compatible server (LM Studio default
@@ -13,8 +13,8 @@ messages unchanged). Its only job is to expose the decompose_issue tool. Do not 
 as the active context engine on long sessions unless compression is handled elsewhere.
 
 Activate:
-    hermes config set context.engine decompose
-    hermes gateway restart
+    superbrain config set context.engine decompose
+    superbrain gateway restart
 Then invoke the decompose_issue tool from a chat.
 """
 
@@ -402,7 +402,7 @@ class DecomposeEngine(ContextEngine):
         }]
 
     def get_config_schema(self) -> list[dict[str, Any]]:
-        """Setup fields for ``hermes memory setup`` — configure the local model server."""
+        """Setup fields for ``superbrain memory setup`` — configure the local model server."""
         return [{
             "key": "model",
             "description": "Model key served by the local OpenAI-compatible server (LM Studio).",

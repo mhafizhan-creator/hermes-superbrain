@@ -1,6 +1,6 @@
-"""Config file loading for hermes-superbrain.
+"""Config file loading for superbrain.
 
-Reads ``~/.config/hermes-superbrain/config.yaml`` (YAML) and merges with
+Reads ``~/.config/superbrain/config.yaml`` (YAML) and merges with
 CLI-provided values. CLI flags always win over config file values.
 """
 
@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover - yaml is optional but recommended
     yaml = None
 
 
-DEFAULT_CONFIG_PATH = os.path.expanduser("~/.config/hermes-superbrain/config.yaml")
+DEFAULT_CONFIG_PATH = os.path.expanduser("~/.config/superbrain/config.yaml")
 
 
 def load_config(path: str | None = None) -> dict[str, Any]:

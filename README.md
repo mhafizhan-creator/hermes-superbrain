@@ -1,4 +1,4 @@
-# hermes-superbrain
+# superbrain
 
 Make a **small local AI model behave like a much larger one** — not by parameter count, but by how it uses what it has.
 
@@ -8,7 +8,7 @@ Make a **small local AI model behave like a much larger one** — not by paramet
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![Stdlib only](https://img.shields.io/badge/deps-stdlib%20only-green.svg)](https://docs.python.org/3/)
 [![Tests](https://img.shields.io/badge/tests-17%20passed%2C%202%20skipped-brightgreen.svg)](tests/)
-[![Hermes plugin](https://img.shields.io/badge/context.engine-decompose-purple.svg)](https://hermes-agent.nousresearch.com/docs)
+[![superbrain plugin](https://img.shields.io/badge/context.engine-decompose-purple.svg)](https://hermes-agent.nousresearch.com/docs)
 
 ---
 
@@ -26,8 +26,8 @@ Make a **small local AI model behave like a much larger one** — not by paramet
 | Path | What it is |
 |------|-----------|
 | `tool/orchestrator.py` | Standalone CLI. Talks to any OpenAI-compatible local server (LM Studio default http://127.0.0.1:1234). Stdlib only — no openai/lmstudio pip required. Self-tests with a deterministic stub. |
-| `plugin/` | Hermes Agent context-engine plugin exposing a decompose_issue tool. Activate via hermes config set context.engine decompose + hermes gateway restart. |
-| `hermes_superbrain/api_server.py` | HTTP server with /health, /v1/decompose, /license/bind endpoints. Dev mode by default — no quotas, no metering. |
+| `plugin/` | superbrain context-engine plugin exposing a decompose_issue tool. Activate via superbrain config set context.engine decompose + superbrain gateway restart. |
+| `superbrain/api_server.py` | HTTP server with /health, /v1/decompose, /license/bind endpoints. Dev mode by default — no quotas, no metering. |
 
 ## Quick start
 
@@ -35,25 +35,25 @@ Make a **small local AI model behave like a much larger one** — not by paramet
 
 ```bash
 # Via pip package
-hermes-superbrain --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
+superbrain --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
 
 # Or directly from the repo
 python tool/orchestrator.py --issue "Plan a small product launch end-to-end." --model qwen3.5-9b
 
 # Self-test (no model needed)
-hermes-superbrain --self-test
+superbrain --self-test
 # or
 python tool/orchestrator.py --self-test
 ```
 
 Requires a local OpenAI-compatible server (LM Studio) listening on 127.0.0.1:1234.
 
-### Hermes plugin
+### superbrain plugin
 
-No manual config required — the `decompose` context engine is autoloaded at Hermes gateway restart via `hermes_gateway/plugin_loader.py`.
+No manual config required — the `decompose` context engine is autoloaded at superbrain gateway restart via `gateway/plugin_loader.py`.
 
 ```bash
-hermes gateway restart
+superbrain gateway restart
 ```
 
 Then call the `decompose_issue` tool from any chat:
@@ -65,19 +65,19 @@ Then call the `decompose_issue` tool from any chat:
 | base_url | http://127.0.0.1:1234 | OpenAI-compatible endpoint |
 | max_depth | 3 | Max re-decompose depth for gaps |
 | confidence_threshold | 0.7 | Below this, gaps are re-decomposed |
-| cache_dir | ~/.cache/hermes-superbrain | Disk cache directory |
+| cache_dir | ~/.cache/superbrain | Disk cache directory |
 | max_tokens_per_subtask | 500 | Token budget per sub-task |
 
 Returns JSON: {final_answer, resolved, confidence, subtasks, solutions, gaps, depth, tokens_used}.
 
 ## Config file
 
-Create ~/.config/hermes-superbrain/config.yaml:
+Create ~/.config/superbrain/config.yaml:
 
 ```yaml
 model: qwen3.5-9b
 base_url: http://127.0.0.1:1234
-cache_dir: ~/.cache/hermes-superbrain
+cache_dir: ~/.cache/superbrain
 max_depth: 3
 confidence_threshold: 0.7
 max_tokens_per_subtask: 500
@@ -126,11 +126,11 @@ See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
 
 ```bash
 # From PyPI (when published)
-pip install hermes-superbrain
+pip install superbrain
 
 # From source
-git clone https://github.com/YOUR-USERNAME/hermes-superbrain.git
-cd hermes-superbrain
+git clone https://github.com/YOUR-USERNAME/superbrain.git
+cd superbrain
 pip install -e .
 ```
 
@@ -149,4 +149,4 @@ MIT licensed — build on it, ship services on it. Issues and PRs welcome.
 
 ---
 
-Built for Hermes Agent by Nous Research. Local-first, stdlib-only, fail-closed by design.
+Built for SuperBrain by Nous Research. Local-first, stdlib-only, fail-closed by design.

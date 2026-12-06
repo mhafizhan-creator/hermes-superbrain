@@ -1,4 +1,4 @@
-"""Rich CLI for hermes-superbrain.
+"""Rich CLI for superbrain.
 
 Displays decomposition, solving, and synthesis with a progress spinner,
 confidence bars per sub-task, and a summary panel. Falls back to plain JSON
@@ -19,7 +19,7 @@ from .orchestrator import Orchestrator
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="hermes-superbrain",
+        prog="superbrain",
         description="Resolve a complex issue with a small local model via decomposition.",
     )
     ap.add_argument("--issue", required=False,
@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--base-url", default="http://127.0.0.1:1234",
                     help="Local OpenAI-compatible server base URL (default 1234).")
     ap.add_argument("--config", default=None,
-                    help="Path to config YAML file (default ~/.config/hermes-superbrain/config.yaml).")
+                    help="Path to config YAML file (default ~/.config/superbrain/config.yaml).")
     ap.add_argument("--max-depth", type=int, default=None,
                     help="Max re-decomposition rounds for unresolved gaps.")
     ap.add_argument("--threshold", type=float, default=None,

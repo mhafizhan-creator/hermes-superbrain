@@ -1,4 +1,4 @@
-"""hermes-superbrain API server (dev mode + license validation).
+"""superbrain API server (dev mode + license validation).
 
 Dev mode by default — no quotas, no metering enforced locally.
 Paid tier integration: validates X-Hermes-License header via background LicenseService process.
@@ -33,7 +33,7 @@ from urllib.parse import urlparse
 import urllib.request
 import urllib.error
 
-from hermes_superbrain.cache import estimate_tokens
+from superbrain.cache import estimate_tokens
 try:
     from src.license_service import (
         create_license_store, hash_api_key, validate_fingerprint,
@@ -289,7 +289,7 @@ def validate_license_key(api_key_hash: str, machine_fp_hex: str | None = None) -
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="hermes-superbrain-api")
+    parser = argparse.ArgumentParser(prog="superbrain-api")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
@@ -343,7 +343,7 @@ def main() -> None:
 
             def _handle_decompose(self, body: dict[str, Any], compressed_issue: str) -> dict[str, Any]:
                 """Route decompose to local AI or cloud API with compression applied."""
-                from hermes_superbrain.orchestrator import InferenceRouter, estimate_tokens
+                from superbrain.orchestrator import InferenceRouter, estimate_tokens
 
                 router = InferenceRouter()
 
@@ -485,7 +485,7 @@ def main() -> None:
                 )
 
         server_ref = HTTPServer((server_host, server_port), Handler)
-        logger.info("hermes-superbrain API listening on %s:%d", server_host, server_port)
+        logger.info("superbrain API listening on %s:%d", server_host, server_port)
         server_ref.serve_forever()
 
     signal.signal(signal.SIGINT, lambda *_: (server_ref.shutdown() if server_ref else None))
