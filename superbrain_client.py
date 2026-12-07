@@ -71,8 +71,6 @@ def call_superbrain(
 
 def health_check(url: str, timeout: int = 10) -> dict:
     """Check if superbrain API server is running."""
-    import urllib.request
-
     try:
         with urllib.request.urlopen(f"{url.rstrip('/')}/health", timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -127,9 +125,9 @@ def main() -> None:
         return
 
     if "error" in result:
-        print(f"❌ Error: {result['error']}", file=sys.stderr)
+        print(f"Error: {result['error']}", file=sys.stderr)
         if "detail" in result:
-            print(f"   {result['detail']}", file=sys.stderr)
+            print(f"  {result['detail']}", file=sys.stderr)
         sys.exit(1)
 
     print("=" * 60)

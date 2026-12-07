@@ -292,201 +292,21 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
 
-    api_keys_raw = os.getenv("HERMES_SUPERBRAIN_API_KEYS", "")
-    api_keys = [k.strip() for k in api_keys_raw.split(",") if k.strip()] or None
-    audit_log_path = os.path.join(os.getcwd(), "audit.log")
+    from wsgiref.simple_server import make_server
+    from superbrain.wsgi import app as application
 
-    def audit_entry(key_or_empty: str, event: dict[str, Any]) -> None:
-        line = json.dumps(
-            {
-                "event": event.get("type", "request"),
-                "key_prefix": (key_or_empty or "?")[0:4],
-                "model_hash": hashlib.sha256(event.get("model", "").encode()).hexdigest()[:8],
-                "duration_ms": event.get("duration_ms", 0),
-                **event,
-            }
-        )
-        try:
-            with open(audit_log_path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-        except OSError:
-            pass
+    server = make_server(args.host, args.port, application)
+    logger.info("superbrain API listening on %s:%d", args.host, args.port)
 
-    current_keys = {k.lower(): k for k in api_keys} if api_keys else None
-    running = threading.Event()
-    server_ref: Any = None
+    import signal as _signal
 
-    def _serve(server_port: int, server_host: str) -> None:
-        nonlocal server_ref
+    def _shutdown(*_):
+        server.shutdown()
 
-        class Handler(BaseHTTPRequestHandler):
-            def _parse_auth_header(self) -> tuple[str, str] | None:
-                auth = self.headers.get("Authorization", "")
-                parts = auth.split()
-                if len(parts) >= 2:
-                    return parts[0], parts[1]
-                return None, ""
+    _signal.signal(_signal.SIGINT, _shutdown)
+    _signal.signal(_signal.SIGTERM, _shutdown)
 
-            def log_message(self, *args: Any) -> None:
-                pass
-
-            def _send_json(self, status_code: int, data: dict[str, Any]) -> None:
-                self.send_response(status_code)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps(data).encode("utf-8"))
-
-            def _handle_decompose(self, body: dict[str, Any], compressed_issue: str) -> dict[str, Any]:
-                """Route decompose to local AI or cloud API with compression applied."""
-                from superbrain.orchestrator import InferenceRouter, estimate_tokens
-
-                router = InferenceRouter()
-
-                provider = body.get("provider", "local").lower()
-                model = body.get("model", "qwen3.5-9b")
-
-                # Supported cloud AI providers with compression (~20% token savings)
-                CLOUD_PROVIDERS = {
-                    "openai", "deepseek", "nvidia", "xai", "mistral",
-                    "anthropic", "gemini", "cohere", "generic",
-                }
-
-                # Local-first routing: LM Studio / Ollama
-                if provider == "local":
-                    local_url = os.getenv("HERMES_SUPERBRAIN_LOCAL_URL", "")
-                    if local_url and body.get("force_local"):
-                        return {
-                            **body,
-                            "routing": "local",
-                            "model": getattr(router, "model", None) or "ollama",
-                        }
-
-                    compressed, saved_tokens = compress_issue(body.get("message") or "")
-                    tokens_in = estimate_tokens(compressed) if callable(estimate_tokens) else len(compressed)
-
-                    response = router.route(compressed).synthesize(compressed)
-
-                    if isinstance(response, dict):
-                        audit_entry(
-                            "?",
-                            {
-                                "type": "response",
-                                "status_code": 200,
-                                "saved_tokens_estimate": max(0, saved_tokens),
-                            },
-                        )
-                        return response
-                    raise ValueError("_handle_decompose returned non-dict")
-
-                # Cloud AI API routing with compression applied (~20% token savings)
-                elif provider in CLOUD_PROVIDERS:
-                    cloud_key = body.get("cloud_api_key") or os.getenv("CLOUD_API_KEY", "")
-                    if not cloud_key:
-                        raise ValueError("cloud_api_key required for cloud provider")
-
-                    compressed, saved_tokens = compress_issue(body.get("message") or "")
-                    tokens_in = estimate_tokens(compressed) if callable(estimate_tokens) else len(compressed)
-
-                    result = _call_cloud_api(provider, model, compressed, cloud_key, body)
-
-                    audit_entry(
-                        "?",
-                        {
-                            "type": "response",
-                            "status_code": 200,
-                            "saved_tokens_estimate": max(0, saved_tokens),
-                            "provider": provider,
-                        },
-                    )
-                    return {
-                        **body,
-                        "routing": "cloud",
-                        "provider": provider,
-                        "model": model,
-                        "compressed": compressed,
-                        "saved_tokens": saved_tokens,
-                        "result": result,
-                    }
-
-                else:
-                    raise ValueError(f"Unsupported provider: {provider}")
-
-            def do_GET(self) -> None:
-                if self.path.rstrip("/") == "/health":
-                    key_prefix = (self._parse_auth_header()[0] or "?")[:4]
-                    audit_entry(key_prefix, {"type": "response", "status_code": 200})
-                    self._send_json(200, {"status": "ok"})
-
-            def do_POST(self) -> None:
-                start_time = time.monotonic()
-                length = int(self.headers.get("content-length", 0)) or len(b"{}")
-                data = self.rfile.read(length) if length > 0 else b"{}"
-
-                key_prefix = (self._parse_auth_header()[0] or "?")[:4]
-                method = self.command
-                path = urlparse(self.path).path
-
-                audit_entry(
-                    key_prefix,
-                    {
-                        "type": "request",
-                        "method": method,
-                        "path": path,
-                        "model": self.headers.get("x-model", ""),
-                    },
-                )
-
-                if method == "GET" and path.rstrip("/") == "/health":
-                    audit_entry(
-                        key_prefix,
-                        {
-                            "type": "response",
-                            "status_code": 200,
-                            "duration_ms": round((time.monotonic() - start_time) * 1000),
-                        },
-                    )
-                    self._send_json(200, {"status": "ok"})
-
-                elif method == "POST" and path.rstrip("/") == "/v1/decompose":
-                    try:
-                        body = json.loads(data.decode("utf-8")) if data else {}
-                        raw_issue = str(body.get("issue", "")) or str(body.get("message", ""))
-                        compressed, saved_tokens = compress_issue(raw_issue)
-
-                        response_dict = self._handle_decompose(body, compressed)
-                        if not isinstance(response_dict, dict):
-                            raise ValueError("_handle_decompose did not return a dict")
-
-                        audit_entry(
-                            key_prefix,
-                            {
-                                "type": "response",
-                                "status_code": 200,
-                                "saved_tokens_estimate": max(0, saved_tokens),
-                            },
-                        )
-                    except json.JSONDecodeError:
-                        audit_entry(key_prefix, {"type": "response", "status_code": 400})
-                        self._send_json(400, {"error": "invalid json"})
-                        return
-
-                audit_entry(
-                    key_prefix,
-                    {
-                        "type": "response",
-                        "status_code": 200,
-                        "duration_ms": round((time.monotonic() - start_time) * 1000),
-                    },
-                )
-
-        server_ref = HTTPServer((server_host, server_port), Handler)
-        logger.info("superbrain API listening on %s:%d", server_host, server_port)
-        server_ref.serve_forever()
-
-    signal.signal(signal.SIGINT, lambda *_: (server_ref.shutdown() if server_ref else None))
-    signal.signal(signal.SIGTERM, lambda *_: (server_ref.shutdown() if server_ref else None))
-
-    _serve(args.port, args.host)
+    server.serve_forever()
 
 
 if __name__ == "__main__":
