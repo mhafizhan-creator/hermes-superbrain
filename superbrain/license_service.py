@@ -274,6 +274,65 @@ def unlock_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
             conn.close()
 
 
+def rotate_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
+    """Rotate an API key: invalidate old hash, create new one bound to same machine.
+
+    Returns (ok, {"new_api_key": "...", "new_api_key_hash": "..."})
+    The caller must deliver new_api_key to the user out-of-band.
+    """
+    import secrets as _secrets
+
+    conn = None
+    try:
+        conn = create_license_store()
+        cur = conn.cursor()
+
+        # Verify the old key exists and is bound
+        row = cur.execute(
+            "SELECT is_locked, machine_fingerprint, tier FROM license_keys WHERE api_key_hash=?",
+            (api_key_hash,),
+        ).fetchone()
+        if not row:
+            return False, {"error": "not_found"}
+        is_locked, fingerprint_encrypted, tier = row
+
+        # Generate new key
+        new_api_key = _secrets.token_urlsafe(32)
+        new_key_hash = hash_api_key(new_api_key)
+
+        # Insert new key record (copy tier and fingerprint from old)
+        cur.execute(
+            """
+            INSERT INTO license_keys (api_key_hash, tier, created_at, is_locked,
+                                      machine_fingerprint, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_key_hash,
+                tier or "free",
+                time.time(),
+                1 if is_locked else 0,
+                fingerprint_encrypted,
+                None,
+            ),
+        )
+
+        # Invalidate old key (delete it)
+        cur.execute(
+            "DELETE FROM license_keys WHERE api_key_hash=?",
+            (api_key_hash,),
+        )
+
+        logger.info("[License] rotated key %s → %s", api_key_hash[:8], new_key_hash[:8])
+        return True, {"new_api_key": new_api_key, "new_api_key_hash": new_key_hash}
+    except Exception as e:
+        logger.warning("[License] rotate error", exc_info=e)
+        return False, {"error": f"db_error:{e}"}
+    finally:
+        if conn:
+            conn.close()
+
+
 def health_check() -> tuple[bool, dict[str, Any]]:
     conn = None
     try:

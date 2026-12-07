@@ -39,6 +39,7 @@ from superbrain.license_service import (
     hash_api_key,
     unlock_key,
     validate_fingerprint,
+    rotate_key,
 )
 
 try:
@@ -346,6 +347,8 @@ class SuperbrainApp:
                 status, body = self._handle_license_bind(environ, rid)
             elif path.rstrip("/") == "/license/unlock" and method == "POST":
                 status, body = self._handle_license_unlock(environ, rid)
+            elif path.rstrip("/") == "/license/rotate" and method == "POST":
+                status, body = self._handle_license_rotate(environ, rid)
             else:
                 status = "404 Not Found"
                 body = json.dumps({"error": "not_found"}).encode("utf-8")
@@ -491,6 +494,28 @@ class SuperbrainApp:
 
         key_hash = hash_api_key(api_key)
         ok, info = unlock_key(key_hash)
+        LICENSE_VALIDATIONS.inc(result="ok" if ok else "error")
+        status = "200 OK" if ok else "400 Bad Request"
+        return status, _json.dumps(info).encode("utf-8")
+
+    def _handle_license_rotate(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """Rotate an API key: invalidate old, issue new bound to same machine.
+
+        Body: {"api_key": "..."}
+        Returns: {"new_api_key": "...", "new_api_key_hash": "..."}
+        The new_api_key must be delivered to the user out-of-band (it is never stored).
+        """
+        import json as _json
+
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+        api_key = body.get("api_key", "")
+
+        if not api_key:
+            return "400 Bad Request", _json.dumps({"error": "api_key required"}).encode("utf-8")
+
+        key_hash = hash_api_key(api_key)
+        ok, info = rotate_key(key_hash)
         LICENSE_VALIDATIONS.inc(result="ok" if ok else "error")
         status = "200 OK" if ok else "400 Bad Request"
         return status, _json.dumps(info).encode("utf-8")
