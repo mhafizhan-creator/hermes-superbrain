@@ -12,6 +12,7 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=7.0"]
 prod = ["gunicorn>=21.0"]
+auth = ["pyjwt>=2.8", "cryptography>=42.0"]
 
 [project.scripts]
 superbrain = "superbrain.cli:main"

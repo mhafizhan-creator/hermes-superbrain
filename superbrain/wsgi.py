@@ -27,6 +27,12 @@ from superbrain.metrics import (
 )
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
 from superbrain.ratelimit import RateLimiter, TIER_LIMITS
+from superbrain.auth import (
+    issue_access_token,
+    issue_refresh_token,
+    validate_token,
+    rotate_refresh_token,
+)
 from superbrain.license_service import (
     bind_machine,
     create_license_store,
@@ -294,11 +300,46 @@ class SuperbrainApp:
             start_response(status, headers)
             return [body]
 
+        # Auth: require Bearer access token on state-changing endpoints
+        protected_paths = {"/v1/decompose", "/license/bind", "/license/unlock"}
+        if path.rstrip("/") in protected_paths:
+            auth_header = environ.get("HTTP_AUTHORIZATION", "")
+            parts = auth_header.split()
+            if len(parts) != 2 or parts[0].lower() != "bearer":
+                status = "401 Unauthorized"
+                body = json.dumps({"error": "missing or invalid authorization header"}).encode("utf-8")
+                duration = time.monotonic() - start
+                status_code = 401
+                REQUEST_COUNT.inc(method=method, endpoint=path, status_code=str(status_code))
+                REQUEST_LATENCY.observe(duration, method=method, endpoint=path)
+                ACTIVE_REQUESTS.dec()
+                clear_request_id()
+                logger.warning("unauthorized access attempt", extra={"request_id": rid, "path": path})
+                start_response(status, headers)
+                return [body]
+            token_payload = validate_token(parts[1])
+            if not token_payload:
+                status = "401 Unauthorized"
+                body = json.dumps({"error": "invalid or expired token"}).encode("utf-8")
+                duration = time.monotonic() - start
+                status_code = 401
+                REQUEST_COUNT.inc(method=method, endpoint=path, status_code=str(status_code))
+                REQUEST_LATENCY.observe(duration, method=method, endpoint=path)
+                ACTIVE_REQUESTS.dec()
+                clear_request_id()
+                logger.warning("invalid token", extra={"request_id": rid, "path": path})
+                start_response(status, headers)
+                return [body]
+
         try:
             if path.rstrip("/") == "/health" and method == "GET":
                 status, body = self._handle_health(rid)
             elif path.rstrip("/") == "/metrics" and method == "GET":
                 status, body = self._handle_metrics(rid)
+            elif path.rstrip("/") == "/auth/token" and method == "POST":
+                status, body = self._handle_auth_token(environ, rid)
+            elif path.rstrip("/") == "/auth/refresh" and method == "POST":
+                status, body = self._handle_auth_refresh(environ, rid)
             elif path.rstrip("/") == "/v1/decompose" and method == "POST":
                 status, body = self._handle_decompose(environ, rid)
             elif path.rstrip("/") == "/license/bind" and method == "POST":
@@ -453,6 +494,59 @@ class SuperbrainApp:
         LICENSE_VALIDATIONS.inc(result="ok" if ok else "error")
         status = "200 OK" if ok else "400 Bad Request"
         return status, _json.dumps(info).encode("utf-8")
+
+    def _handle_auth_token(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """Issue access + refresh token from an API key.
+
+        Body: {"api_key": "..."}
+        Returns: {"access_token": "...", "refresh_token": "...", "expires_in": 900}
+        """
+        import json as _json
+        import os as _os
+
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+        api_key = body.get("api_key", "")
+
+        if not api_key:
+            return "400 Bad Request", _json.dumps({"error": "api_key required"}).encode("utf-8")
+
+        key_hash = hash_api_key(api_key)
+        access = issue_access_token(key_hash)
+        refresh = issue_refresh_token(key_hash)
+        return "200 OK", _json.dumps({
+            "access_token": access,
+            "refresh_token": refresh,
+            "expires_in": 900,
+            "token_type": "Bearer",
+        }).encode("utf-8")
+
+    def _handle_auth_refresh(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """Rotate a refresh token for a new access + refresh pair.
+
+        Body: {"refresh_token": "..."}
+        Returns: {"access_token": "...", "refresh_token": "...", "expires_in": 900}
+        """
+        import json as _json
+
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+        refresh_token = body.get("refresh_token", "")
+
+        if not refresh_token:
+            return "400 Bad Request", _json.dumps({"error": "refresh_token required"}).encode("utf-8")
+
+        rotated = rotate_refresh_token(refresh_token)
+        if not rotated:
+            return "401 Unauthorized", _json.dumps({"error": "invalid or expired refresh token"}).encode("utf-8")
+
+        access, refresh = rotated
+        return "200 OK", _json.dumps({
+            "access_token": access,
+            "refresh_token": refresh,
+            "expires_in": 900,
+            "token_type": "Bearer",
+        }).encode("utf-8")
 
 
 app = SuperbrainApp()
