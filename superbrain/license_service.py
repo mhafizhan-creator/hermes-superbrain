@@ -69,7 +69,15 @@ def _get_fernet() -> Any:
     if _fernet is None and HAS_FERNET:
         key = _get_encryption_key()
         if key:
-            _fernet = Fernet(base64.urlsafe_b64encode(key))
+            # _get_encryption_key() returns base64-encoded key from Fernet.generate_key()
+            # or raw decoded bytes from SUPERBRAIN_DB_KEY env var.
+            # Fernet constructor expects URL-safe base64-encoded 32-byte key.
+            if len(key) == 32:
+                # Raw 32 bytes — encode to base64 for Fernet
+                _fernet = Fernet(base64.urlsafe_b64encode(key))
+            else:
+                # Already base64-encoded string/bytes
+                _fernet = Fernet(key if isinstance(key, bytes) else key.encode("utf-8"))
     return _fernet
 
 
@@ -217,8 +225,17 @@ def bind_machine(api_key_hash: str, new_fingerprint_hex: str) -> tuple[bool, dic
         # Prevent duplicate binds while binding.
         cur.execute("SELECT is_locked FROM license_keys WHERE api_key_hash=?", (api_key_hash,))
         existing = cur.fetchone()
-        if not existing:  # Not found → invalid key
-            return False, {"error": "invalid_api_key"}
+        if not existing:
+            # Auto-create the key if it doesn't exist (self-service onboarding)
+            cur.execute(
+                """
+                INSERT INTO license_keys (api_key_hash, tier, created_at, is_locked,
+                                          machine_fingerprint, expires_at)
+                VALUES (?, 'free', ?, 0, NULL, NULL)
+                """,
+                (api_key_hash, time.time()),
+            )
+            existing = (0,)  # Not locked, ready to bind
         if existing[0]:  # Already locked → invalid state for bind
             return False, {"error": "already_locked"}
 
@@ -234,6 +251,7 @@ def bind_machine(api_key_hash: str, new_fingerprint_hex: str) -> tuple[bool, dic
         logger.info(
             "[License] bound key %s → fp=%s", api_key_hash, (new_fingerprint_hex or "")[:8]
         )
+        conn.commit()
         return True, {"success": True, "grace_period_hours": 168}
     except Exception as e:
         logger.warning("[License] bind error", exc_info=e)
@@ -265,6 +283,7 @@ def unlock_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
         )
 
         logger.info("[License] unlocked key %s", api_key_hash)
+        conn.commit()
         return True, {"success": True}
     except Exception as e:
         logger.warning("[License] unlock error", exc_info=e)
@@ -324,6 +343,7 @@ def rotate_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
         )
 
         logger.info("[License] rotated key %s → %s", api_key_hash[:8], new_key_hash[:8])
+        conn.commit()
         return True, {"new_api_key": new_api_key, "new_api_key_hash": new_key_hash}
     except Exception as e:
         logger.warning("[License] rotate error", exc_info=e)
