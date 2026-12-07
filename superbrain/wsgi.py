@@ -26,6 +26,7 @@ from superbrain.metrics import (
     generate_latest,
 )
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
+from superbrain.ratelimit import RateLimiter, TIER_LIMITS
 from superbrain.license_service import (
     bind_machine,
     create_license_store,
@@ -53,6 +54,10 @@ CLOUD_PROVIDERS = {
     "openai", "deepseek", "nvidia", "xai", "mistral",
     "anthropic", "gemini", "cohere", "generic",
 }
+
+# Global rate limiter instance (shared across workers only within a process;
+# for multi-worker deployments, back with Redis)
+rate_limiter = RateLimiter()
 
 
 def compute_machine_fingerprint() -> str:
@@ -260,6 +265,34 @@ class SuperbrainApp:
         status = "200 OK"
         headers = [("Content-Type", "application/json")]
         body = b"{}"
+
+        # Rate limiting: extract API key from body for state-changing endpoints
+        rate_key = "anonymous"
+        if path.rstrip("/") in ("/v1/decompose", "/license/bind", "/license/unlock"):
+            try:
+                import json as _json
+                length = int(environ.get("CONTENT_LENGTH", 0) or 0)
+                raw = environ["wsgi.input"].read(length) if length > 0 else b"{}"
+                _body = _json.loads(raw.decode("utf-8")) if raw else {}
+                rate_key = _body.get("cloud_api_key") or _body.get("api_key") or "anonymous"
+            except Exception:
+                rate_key = "anonymous"
+
+        if not rate_limiter.allow(rate_key):
+            status = "429 Too Many Requests"
+            body = json.dumps({"error": "rate_limit_exceeded", "retry_after": 60}).encode("utf-8")
+            duration = time.monotonic() - start
+            status_code = 429
+            REQUEST_COUNT.inc(method=method, endpoint=path, status_code=str(status_code))
+            REQUEST_LATENCY.observe(duration, method=method, endpoint=path)
+            ACTIVE_REQUESTS.dec()
+            clear_request_id()
+            logger.warning(
+                "rate limit exceeded",
+                extra={"request_id": rid, "path": path, "key": rate_key[:8] + "..."},
+            )
+            start_response(status, headers)
+            return [body]
 
         try:
             if path.rstrip("/") == "/health" and method == "GET":
