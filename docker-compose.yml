@@ -1,0 +1,31 @@
+version: "3.8"
+
+services:
+  superbrain-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - SUPERBRAIN_JWT_SECRET=${SUPERBRAIN_JWT_SECRET:-change-me-in-production}
+      - SUPERBRAIN_DB_KEY=${SUPERBRAIN_DB_KEY:-}
+      - CLOUD_API_KEY=${CLOUD_API_KEY:-}
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+volumes:
+  redis_data:

@@ -1,0 +1,61 @@
+{
+  "dashboard": {
+    "id": null,
+    "title": "superbrain API Operations",
+    "tags": ["superbrain", "api", "production"],
+    "timezone": "browser",
+    "panels": [
+      {
+        "type": "stat",
+        "title": "Requests/sec",
+        "datasource": "Prometheus",
+        "expression": "rate(superbrain_requests_total[1m])",
+        "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4}
+      },
+      {
+        "type": "graph",
+        "title": "Request Latency (p95)",
+        "datasource": "Prometheus",
+        "expression": "histogram_quantile(0.95, rate(superbrain_request_duration_seconds_bucket[5m]))",
+        "gridPos": {"x": 12, "y": 0, "w": 12, "h": 4}
+      },
+      {
+        "type": "stat",
+        "title": "Error Rate",
+        "datasource": "Prometheus",
+        "expression": "rate(superbrain_requests_total{status_code=~\"5..\"}[5m])",
+        "gridPos": {"x": 0, "y": 4, "w": 12, "h": 4}
+      },
+      {
+        "type": "graph",
+        "title": "Token Savings by Provider",
+        "datasource": "Prometheus",
+        "expression": "rate(superbrain_token_savings_total[5m])",
+        "gridPos": {"x": 12, "y": 4, "w": 12, "h": 4}
+      },
+      {
+        "type": "graph",
+        "title": "License Validations",
+        "datasource": "Prometheus",
+        "expression": "rate(superbrain_license_validations_total[5m])",
+        "gridPos": {"x": 0, "y": 8, "w": 12, "h": 4}
+      },
+      {
+        "type": "graph",
+        "title": "Cloud API Calls",
+        "datasource": "Prometheus",
+        "expression": "rate(superbrain_cloud_api_calls_total[5m])",
+        "gridPos": {"x": 12, "y": 8, "w": 12, "h": 4}
+      },
+      {
+        "type": "graph",
+        "title": "Active Requests",
+        "datasource": "Prometheus",
+        "expression": "superbrain_active_requests",
+        "gridPos": {"x": 0, "y": 12, "w": 24, "h": 4}
+      }
+    ],
+    "version": 1,
+    "refresh": "30s"
+  }
+}
