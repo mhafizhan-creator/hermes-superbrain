@@ -117,3 +117,28 @@ def synthesize(client, issue, solutions):
 DECOMPOSE_SYSTEM = "You are a decomposition engine. Break a complex issue into the smallest set of independently solvable sub-tasks that a small local model can actually solve."
 SOLVE_SYSTEM = "You are a small local model solving ONE sub-task. Use ONLY the provided dependency results."
 SYNTHESIZE_SYSTEM = "Given the original issue and the solved sub-task solutions, produce one final answer that resolves the entire issue."
+
+# Re-export Orchestrator from the standalone tool module for package API compatibility
+from tool.orchestrator import Orchestrator  # noqa: E402
+
+
+def _stub_chat(self, messages, temperature: float = 0.2, max_tokens: int = 1500) -> str:
+    """Deterministic stub for self-testing without a live model."""
+    user = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
+    lu = user.lower()
+    if "decomposition engine" in lu or "max sub-tasks" in lu:
+        return _json.dumps({
+            "overall_plan": "split into two solvable parts",
+            "subtasks": [
+                {"id": "a", "title": "Part A", "description": "solve first half",
+                 "acceptance_criteria": "A is answered", "depends_on": [], "confidence": 0.9},
+                {"id": "b", "title": "Part B", "description": "solve second half using A",
+                 "acceptance_criteria": "B is answered", "depends_on": ["a"], "confidence": 0.9},
+            ],
+        })
+    if "Acceptance criteria" in user:
+        sid = "a" if "Sub-task id: a" in user else "b"
+        return _json.dumps({"solution": f"solution for {sid}", "confidence": 0.95,
+                           "resolved": True, "missing_info": []})
+    return _json.dumps({"final_answer": "final synthesized answer", "confidence": 0.95,
+                       "resolved": True, "gaps": []})

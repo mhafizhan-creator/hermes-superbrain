@@ -124,13 +124,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         if args.self_test:
-            orig = LLMClient.chat
+            from tool.orchestrator import LLMClient as _ToolLLMClient
+            orig = _ToolLLMClient.chat
             try:
                 from .orchestrator import _stub_chat  # type: ignore[attr-defined]
-                LLMClient.chat = _stub_chat  # type: ignore[method-assign]
+                _ToolLLMClient.chat = _stub_chat  # type: ignore[method-assign]
                 out = orch.resolve("Plan a small product launch end-to-end.")
             finally:
-                LLMClient.chat = orig
+                _ToolLLMClient.chat = orig
         else:
             out = orch.resolve(args.issue)
         _print_json(out)
@@ -140,13 +141,14 @@ def main(argv: list[str] | None = None) -> int:
     console = Console()
 
     if args.self_test:
-        orig = LLMClient.chat
+        from tool.orchestrator import LLMClient as _ToolLLMClient
+        orig = _ToolLLMClient.chat
         try:
             from .orchestrator import _stub_chat  # type: ignore[attr-defined]
-            LLMClient.chat = _stub_chat  # type: ignore[method-assign]
+            _ToolLLMClient.chat = _stub_chat  # type: ignore[method-assign]
             out = orch.resolve("Plan a small product launch end-to-end.")
         finally:
-            LLMClient.chat = orig
+            _ToolLLMClient.chat = orig
         _print_rich_summary(console, out)
         console.print("[green]SELF_TEST_PASS[/green]")
         return 0 if out.get("resolved") else 1

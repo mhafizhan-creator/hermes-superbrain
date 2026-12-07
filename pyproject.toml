@@ -22,4 +22,4 @@ python_functions = "test_*"
 addopts = "-q"
 
 [tool.setuptools.packages.find]
-include = ["superbrain*"]
+include = ["superbrain*", "tool*"]
