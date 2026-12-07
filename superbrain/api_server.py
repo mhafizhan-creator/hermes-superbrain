@@ -1,7 +1,7 @@
 """superbrain API server (dev mode + license validation).
 
 Dev mode by default — no quotas, no metering enforced locally.
-Paid tier integration: validates X-Hermes-License header via background LicenseService process.
+Paid tier integration: validates license key via background LicenseService process.
 
 Endpoints:
   GET  /health
@@ -15,7 +15,7 @@ Example request:
     -H "Content-Type: application/json" \\
     -d '{"issue": "Plan a small product launch end-to-end.", "model": "qwen3.5-9b"}'
 
-Pricing model (for deployed instances): Hermes + LMStudio/Ollama = FREE forever locally.
+Pricing model (for deployed instances): superbrain + LM Studio / Ollama = FREE forever locally.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ import urllib.error
 
 from superbrain.cache import estimate_tokens
 try:
-    from src.license_service import (
+    from superbrain.license_service import (
         create_license_store, hash_api_key, validate_fingerprint,
         bind_machine, unlock_key, MachineFingerprint,
     )
@@ -50,16 +50,11 @@ def compute_machine_fingerprint() -> str:
     """Return deterministic SHA-256 fingerprint of local machine for license binding."""
     from platform import system as plat_system, node as plat_node
 
-    try:
-        import psutil
-
-        cpu_info = psutil.cpu_count(logical=False) or psutil.cpu_count() or 1
-        ram_gb = round(psutil.virtual_memory().total / (1024**3), 2)
-    except Exception:
-        cpu_info, ram_gb = 1, 8.0
+    # Stdlib-only: os.cpu_count() instead of psutil
+    cpu_info = os.cpu_count() or 1
 
     return hashlib.sha256(
-        f"{plat_system()}:{plat_node()}:cpu{cpu_info}:{ram_gb}".encode("utf-8")
+        f"{plat_system()}:{plat_node()}:cpu{cpu_info}".encode("utf-8")
     ).hexdigest()[:32]
 
 

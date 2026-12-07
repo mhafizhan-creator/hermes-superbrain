@@ -25,14 +25,6 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 _COMPRESS_PROMPT = "You are a prompt optimizer. Rewrite the user issue to its minimal technical essence."
 
-def compress_issue(issue: str) -> tuple[str, int]:
-    if not issue or len(issue.strip()) < 50:
-        return issue, 0
-    n = (issue.lower().strip() or "").replace(" ", "-")[:128]
-    h = hashlib.sha256(n.encode()).hexdigest()[:32]
-    saved_chars = max(0, len(issue) - 80)
-    return f"[COMPRESSED:{h}] {issue}", min(saved_chars * 3, 400)
-
 
 class InferenceRouter:
     def __init__(self, local_url=None):
