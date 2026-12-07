@@ -16,6 +16,7 @@ cloud-gateway mode.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -32,7 +33,63 @@ from http.server import HTTPServer, BaseHTTPRequestHandler as StdlibHandler
 from socketserver import ThreadingMixIn
 from typing import Any
 
+try:
+    from cryptography.fernet import Fernet  # type: ignore
+    HAS_FERNET = True
+except ImportError:  # pragma: no cover
+    HAS_FERNET = False
+
 logger = logging.getLogger("superbrain.license-service")
+
+
+def _get_encryption_key() -> bytes | None:
+    """Load DB field encryption key from env; generate and warn if missing."""
+    import os as _os
+    key_b64 = _os.getenv("SUPERBRAIN_DB_KEY")
+    if key_b64:
+        try:
+            return base64.urlsafe_b64decode(key_b64)
+        except Exception:
+            return None
+    if HAS_FERNET:
+        generated = Fernet.generate_key()
+        logger.warning(
+            "SUPERBRAIN_DB_KEY not set; generated ephemeral key (data not persistent across restarts). "
+            "Set SUPERBRAIN_DB_KEY=<base64 32-byte key> for production."
+        )
+        return generated
+    return None
+
+
+_fernet: Any = None
+
+
+def _get_fernet() -> Any:
+    global _fernet
+    if _fernet is None and HAS_FERNET:
+        key = _get_encryption_key()
+        if key:
+            _fernet = Fernet(base64.urlsafe_b64encode(key))
+    return _fernet
+
+
+def encrypt_field(value: str) -> str:
+    """Encrypt a sensitive DB field. Returns plaintext if encryption unavailable."""
+    f = _get_fernet()
+    if f:
+        return f.encrypt(value.encode("utf-8")).decode("utf-8")
+    return value
+
+
+def decrypt_field(value: str) -> str:
+    """Decrypt a sensitive DB field. Returns value as-is if decryption unavailable."""
+    f = _get_fernet()
+    if f:
+        try:
+            return f.decrypt(value.encode("utf-8")).decode("utf-8")
+        except Exception:
+            return value
+    return value
 
 
 @dataclass(frozen=True)
@@ -121,26 +178,29 @@ def validate_fingerprint(api_key_hash: str, expected_fp_hex: str) -> bool:
         conn = create_license_store()
         cur = conn.cursor()
         row = cur.execute(
-            "SELECT api_key_hash, is_locked, tier FROM license_keys WHERE api_key_hash=?",
+            "SELECT api_key_hash, is_locked, tier, machine_fingerprint FROM license_keys WHERE api_key_hash=?",
             (api_key_hash,),
         ).fetchone()
 
         if not row:
             return False  # Invalid or expired key
 
-        _, is_locked, _ = row
+        _, is_locked, _, stored_fp_encrypted = row
         if is_locked:
             return False  # Key bound to another machine; deny unless unlock path used.
 
-        expected_fp_lower = expected_fp_hex.lower().replace("-", "")[:64]
-        stored_fp = (expected_fp_hex or "").lower().replace("-", "")[:64]
+        # Decrypt stored fingerprint before comparison
+        stored_fp = decrypt_field(stored_fp_encrypted) if stored_fp_encrypted else ""
+        expected_fp_clean = expected_fp_hex.lower().replace("-", "")[:64] if expected_fp_hex else ""
+
         if not expected_fp_hex and api_key_hash != hash_api_key("license-service"):
             return False  # Fallback for CLI health checks
 
+        match = stored_fp.lower().replace("-", "")[:64] == expected_fp_clean
         logger.debug(
-            "[License] fingerprint match: %s", bool(expected_fp_hex == stored_fp)
+            "[License] fingerprint match: %s", match
         )
-        return True
+        return match
     except Exception as e:
         logger.warning("[License] validation error", exc_info=e)
         return False
@@ -168,7 +228,7 @@ def bind_machine(api_key_hash: str, new_fingerprint_hex: str) -> tuple[bool, dic
             SET is_locked=1, machine_fingerprint=?, expires_at=?
             WHERE api_key_hash=?;
             """,
-            (new_fingerprint_hex or "", time.time() + 3600 * 24 * 7, api_key_hash),  # 7-day grace lock
+            (encrypt_field(new_fingerprint_hex or ""), time.time() + 3600 * 24 * 7, api_key_hash),  # 7-day grace lock
         )
 
         logger.info(
