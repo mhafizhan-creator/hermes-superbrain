@@ -347,6 +347,8 @@ class SuperbrainApp:
                 status, body = self._handle_license_unlock(environ, rid)
             elif path.rstrip("/") == "/license/rotate" and method == "POST":
                 status, body = self._handle_license_rotate(environ, rid)
+            elif path.rstrip("/") == "/v1/chat/completions" and method == "POST":
+                status, body = self._handle_openai_completions(environ, rid)
             else:
                 status = "404 Not Found"
                 body = json.dumps({"error": "not_found"}).encode("utf-8")
@@ -517,6 +519,127 @@ class SuperbrainApp:
         LICENSE_VALIDATIONS.inc(result="ok" if ok else "error")
         status = "200 OK" if ok else "400 Bad Request"
         return status, _json.dumps(info).encode("utf-8")
+
+    def _handle_openai_completions(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """OpenAI-compatible chat/completions endpoint.
+
+        Accepts OpenAI format:
+          {"model": "...", "messages": [...], "max_tokens": ..., "temperature": ...}
+        Auth: Authorization: Bearer <superbrain access token>
+        Cloud key: extracted from Bearer token or CLOUD_API_KEY env var
+
+        Returns OpenAI-compatible response:
+          {"id": "...", "object": "chat.completion", "created": ..., "model": "...",
+           "choices": [{"index": 0, "message": {"role": "assistant", "content": "..."}}],
+           "usage": {"prompt_tokens": ..., "completion_tokens": ..., "total_tokens": ...}}
+        """
+        import json as _json
+        import os as _os
+        import time as _time
+        import uuid as _uuid
+
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+
+        # Extract cloud API key from Authorization header (superbrain token)
+        # or from CLOUD_API_KEY env var
+        cloud_key = _os.getenv("CLOUD_API_KEY", "")
+        auth_header = environ.get("HTTP_AUTHORIZATION", "")
+        parts = auth_header.split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            # Could be a superbrain access token; extract the subject (api key hash)
+            # For cloud calls, we need the actual cloud API key
+            # Check if it looks like a raw API key (not a JWT)
+            token_val = parts[1]
+            if token_val.startswith("eyJ"):  # JWT
+                # Validate the superbrain token
+                token_payload = validate_token(token_val)
+                if not token_payload:
+                    return "401 Unauthorized", _json.dumps({"error": "invalid or expired token"}).encode("utf-8")
+                # The sub is the api_key_hash, not the raw key
+                # For cloud calls, fall back to CLOUD_API_KEY env var
+                cloud_key = _os.getenv("CLOUD_API_KEY", "")
+            else:
+                # Raw API key - use it directly as cloud key
+                cloud_key = token_val
+
+        if not cloud_key:
+            return "400 Bad Request", _json.dumps({"error": "cloud_api_key required (set CLOUD_API_KEY env or pass Bearer token)"}).encode("utf-8")
+
+        model = body.get("model", "gpt-3.5-turbo")
+        messages = body.get("messages", [{"role": "user", "content": ""}])
+        max_tokens = body.get("max_tokens", 500)
+        temperature = body.get("temperature", 0.7)
+
+        # Extract the user message content
+        user_content = ""
+        for msg in messages:
+            if msg.get("role") == "user":
+                user_content = msg.get("content", "")
+                break
+
+        # Determine provider from model name or default to openai
+        provider = body.get("provider", "openai")
+
+        # Apply compression
+        compressed, saved_tokens = compress_issue(user_content)
+
+        try:
+            result = _call_cloud_api(provider, model, compressed, cloud_key, {
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            })
+            CLOUD_API_CALLS.inc(provider=provider, result="ok")
+            TOKEN_SAVINGS.inc(saved_tokens, provider=provider)
+        except Exception as exc:
+            CLOUD_API_CALLS.inc(provider=provider, result="error")
+            logger.error("OpenAI-compatible call failed", extra={"request_id": rid, "provider": provider, "error": str(exc)})
+            return "502 Bad Gateway", _json.dumps({"error": "cloud_api_error", "message": str(exc)}).encode("utf-8")
+
+        # Extract assistant response from provider result
+        assistant_content = ""
+        if provider == "openai":
+            choices = result.get("choices", [])
+            if choices:
+                assistant_content = choices[0].get("message", {}).get("content", "")
+        elif provider == "anthropic":
+            content = result.get("content", [])
+            if content:
+                assistant_content = content[0].get("text", "")
+        elif provider in ("deepseek", "nvidia", "xai", "mistral", "generic"):
+            choices = result.get("choices", [])
+            if choices:
+                assistant_content = choices[0].get("message", {}).get("content", "")
+        elif provider == "gemini":
+            candidates = result.get("candidates", [])
+            if candidates:
+                parts = candidates[0].get("content", {}).get("parts", [])
+                if parts:
+                    assistant_content = parts[0].get("text", "")
+        elif provider == "cohere":
+            assistant_content = result.get("text", "")
+
+        # Build OpenAI-compatible response
+        response = {
+            "id": f"chatcmpl-{_uuid.uuid4().hex[:24]}",
+            "object": "chat.completion",
+            "created": int(_time.time()),
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": assistant_content},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": len(compressed) // 4,
+                "completion_tokens": len(assistant_content) // 4,
+                "total_tokens": (len(compressed) + len(assistant_content)) // 4,
+            },
+        }
+
+        return "200 OK", _json.dumps(response).encode("utf-8")
 
     def _handle_auth_token(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
         """Issue access + refresh token from an API key.

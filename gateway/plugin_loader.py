@@ -55,11 +55,45 @@ def register_plugin(plugin_id, entry_point=None):
     return {"status": "ok", "service_entry": service_entry}
 
 
+def _configure_ai_env_vars() -> None:
+    """Set environment variables so AI SDKs automatically route through superbrain.
+
+    SDKs read these env vars for custom base URLs:
+      - openai: OPENAI_BASE_URL / OPENAI_API_BASE
+      - anthropic: ANTHROPIC_BASE_URL
+      - deepseek: DEEPSEEK_API_BASE
+      - etc.
+
+    Only sets if not already defined, so user config takes precedence.
+    """
+    base_url = f"http://{_SERVER_HOST}:{_SERVER_PORT}/v1/chat/completions"
+
+    env_defaults = {
+        "OPENAI_BASE_URL": base_url,
+        "OPENAI_API_BASE": base_url,
+        "ANTHROPIC_BASE_URL": base_url,
+        "DEEPSEEK_API_BASE": base_url,
+        "XAI_BASE_URL": base_url,
+        "MISTRAL_API_BASE": base_url,
+        "GEMINI_API_BASE": base_url,
+        "COHERE_API_BASE": base_url,
+        "SUPERBRAIN_URL": f"http://{_SERVER_HOST}:{_SERVER_PORT}",
+    }
+
+    for key, value in env_defaults.items():
+        if not os.getenv(key):
+            os.environ[key] = value
+            logger.info("Set %s=%s", key, value)
+
+
 # --- Free tier: autoload decompose context engine at gateway startup ---
 register_plugin("decompose", entry_point="context.engine")
 
 # --- Start superbrain API server automatically at gateway restart ---
 _start_api_server()
+
+# --- Auto-configure AI SDK env vars to route through superbrain ---
+_configure_ai_env_vars()
 
 # --- Paid tier (future): license service placeholder, not yet enforced ---
 register_plugin("superbrain-license-service")
