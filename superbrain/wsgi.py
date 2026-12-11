@@ -27,7 +27,7 @@ from superbrain.metrics import (
 )
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
 from superbrain.ratelimit import RateLimiter, TIER_LIMITS
-from superbrain.reasoning import ReasoningEngine
+from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL
 from superbrain.auth import (
     issue_access_token,
     issue_refresh_token,
@@ -437,13 +437,16 @@ class SuperbrainApp:
         return "400 Bad Request", _json.dumps({"error": f"Unsupported provider: {provider}"}).encode("utf-8")
 
     def _handle_reason(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
-        """POST /v1/reason — Fable + Astra mixture reasoning pass.
+        """POST /v1/reason — Fable + Astra + Neon mixture reasoning pass.
 
         Body: {"issue": "...", "effort": "none|low|medium|high|xhigh|max",
                "model": "...", "cloud_api_key": "...",
                "provider": "auto|local|nvidia|...",
-               "tools": [{"name": "...", "description": "...", "parameters": {...}}, ...]}
-        Returns thinking blocks + final answer, effort-controlled.
+               "tools": [{"name": "...", "description": "...", "parameters": {...}}, ...],
+               "token_budget_total": 1048576,   # Neon unified token pool
+               "planner_mode": false}           # Neon Antigravity planner-executor
+        Returns thinking blocks + final answer, effort-controlled, with Neon
+        token budget, prefix cache hits, IPI events, lean savings, decode hops.
         Auth: Bearer access token required (same as /v1/decompose).
         """
         import json as _json
@@ -461,6 +464,8 @@ class SuperbrainApp:
         cloud_api_key = body.get("cloud_api_key") or _os.getenv("CLOUD_API_KEY", "")
         provider = body.get("provider") or "auto"
         tools = body.get("tools") or None
+        token_budget_total = body.get("token_budget_total") or NEON_TOKEN_POOL
+        planner_mode = body.get("planner_mode") or False
         if provider != "local" and provider != "auto" and not model:
             model = {
                 "nvidia": "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -482,6 +487,8 @@ class SuperbrainApp:
                 cloud_api_key=cloud_api_key,
                 provider=provider,
                 tools=tools,
+                token_budget_total=token_budget_total,
+                planner_mode=planner_mode,
             )
         except Exception as exc:  # fail closed
             logger.error("reasoning engine failed", extra={"request_id": rid, "error": str(exc)})
@@ -500,6 +507,17 @@ class SuperbrainApp:
             "signature": result.signature,
             "tool_calls": result.tool_calls,
             "tool_results": result.tool_results,
+            "latent_passes_total": result.latent_passes_total,
+            "rlvr_scores": result.rlvr_scores,
+            "ultra_mode": result.ultra_mode,
+            "subagent_results": result.subagent_results,
+            "token_budget": result.token_budget,
+            "prefix_cache_hits": result.prefix_cache_hits,
+            "ipi_events": result.ipi_events,
+            "lean_savings": result.lean_savings,
+            "decode_hops": result.decode_hops,
+            "planner_mode": result.planner_mode,
+            "executor_results": result.executor_results,
         }).encode("utf-8")
 
     def _handle_backend(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
