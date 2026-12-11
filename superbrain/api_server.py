@@ -34,6 +34,7 @@ import urllib.request
 import urllib.error
 
 from superbrain.cache import estimate_tokens
+from superbrain.compression import compress_issue_v2
 try:
     from superbrain.license_service import (
         create_license_store, hash_api_key, validate_fingerprint,
@@ -45,7 +46,6 @@ except Exception:
 
 logger = logging.getLogger(__name__)
 
-
 def compute_machine_fingerprint() -> str:
     """Return deterministic SHA-256 fingerprint of local machine for license binding."""
     from platform import system as plat_system, node as plat_node
@@ -56,107 +56,6 @@ def compute_machine_fingerprint() -> str:
     return hashlib.sha256(
         f"{plat_system()}:{plat_node()}:cpu{cpu_info}".encode("utf-8")
     ).hexdigest()[:32]
-
-
-_ABBREV = {
-    "information": "info", "technology": "tech", "application": "app",
-    "platform": "plat", "service": "svc", "management": "mgmt",
-    "analysis": "anal", "strategy": "strat", "optimization": "opt",
-    "implementation": "impl", "deployment": "deploy", "architecture": "arch",
-    "microservices": "micro-svcs", "kubernetes": "k8s", "container": "cont",
-    "orchestration": "orch", "monitoring": "mon", "logging": "log",
-    "metrics": "met", "dashboard": "dash", "configuration": "config",
-    "environment": "env", "production": "prod", "development": "dev",
-    "staging": "stag", "database": "db", "documentation": "doc",
-    "requirement": "req", "specification": "spec", "functionality": "func",
-    "performance": "perf", "availability": "avail", "scalability": "scal",
-    "reliability": "rel", "security": "sec", "authentication": "auth",
-    "authorization": "authz", "encryption": "enc", "network": "net",
-    "bandwidth": "bw", "latency": "lat", "throughput": "thru",
-    "concurrent": "conc", "user": "usr", "customer": "cust",
-    "business": "biz", "conversion": "conv", "retention": "ret",
-    "engagement": "eng", "acquisition": "acq", "revenue": "rev",
-    "expense": "exp", "budget": "bud", "allocation": "alloc",
-    "timeline": "tl", "milestone": "ms", "assessment": "assess",
-    "recommendation": "rec", "framework": "fw", "pipeline": "pipe",
-    "procedure": "proc", "system": "sys", "systems": "sys",
-    "report": "rpt", "summary": "sum", "executive": "exec",
-    "board": "bd", "meeting": "mtg", "quarter": "qtr",
-    "approximately": "approx", "versus": "vs", "etcetera": "etc",
-    "for example": "e.g.", "that is": "i.e.", "and so on": "etc.",
-    "including": "incl", "regarding": "re", "concerning": "re",
-    "current": "curr", "previous": "prev", "following": "foll",
-}
-
-_STOPWORDS = frozenset({
-    "the", "a", "an", "of", "in", "on", "at", "to", "for", "with",
-    "by", "from", "as", "is", "was", "are", "were", "be", "been",
-    "being", "have", "has", "had", "do", "does", "did", "will",
-    "would", "could", "should", "may", "might", "must", "can",
-    "that", "this", "these", "those", "or", "and", "but", "not",
-    "please", "kindly", "just", "really", "very", "quite", "actually",
-    "basically", "simply", "only", "even", "still", "already", "yet",
-    "also", "however", "therefore", "thus", "hence", "moreover",
-    "furthermore", "consequently", "nevertheless", "nonetheless",
-    "indeed", "certainly", "probably", "possibly", "obviously",
-    "clearly", "apparently", "supposedly", "allegedly", "reportedly",
-    "need", "want", "wish", "hope", "expect", "require", "request",
-    "ask", "tell", "say", "state", "mention", "note", "notice",
-    "see", "look", "check", "verify", "confirm", "ensure", "make",
-    "let", "get", "go", "come", "take", "give", "use", "used",
-    "using", "one", "ones", "some", "any", "all", "each", "every",
-    "both", "either", "neither", "another", "other", "others",
-    "such", "same", "own", "so", "then", "than", "too", "very",
-    "can", "could", "may", "might", "shall", "should", "would",
-    "must", "ought", "need", "dare", "used", "going", "able",
-})
-
-
-def compress_issue(text: str) -> tuple[str, int]:
-    """Deterministic compression to save cloud tokens before remote call.
-
-    Strategy: collapse whitespace, abbreviate long common words,
-    strip stopwords, deduplicate consecutive words. Pure stdlib.
-    Typical reduction: ~15-25% on English prose.
-    """
-    if not text or len(text) < 50:
-        return text, 0
-
-    # Collapse all whitespace (incl. newlines/tabs) to single spaces, strip.
-    collapsed = " ".join(text.split())
-
-    # Apply multi-word abbreviations first (order matters for phrases).
-    for phrase, abbr in sorted(_ABBREV.items(), key=lambda x: -len(x[0])):
-        if " " in phrase:
-            collapsed = collapsed.replace(phrase, abbr)
-
-    # Apply single-word abbreviations (whole-word, case-insensitive).
-    words = collapsed.split()
-    abbreviated = []
-    for w in words:
-        key = w.lower().strip(".,!?;:\"'()[]{}")
-        if key in _ABBREV:
-            # Preserve trailing punctuation.
-            suffix = w[len(key):]
-            abbreviated.append(_ABBREV[key] + suffix)
-        else:
-            abbreviated.append(w)
-
-    # Remove stopwords deterministically (whole-word, case-insensitive).
-    kept = [w for w in abbreviated if w.lower().strip(".,!?;:\"'()[]{}") not in _STOPWORDS]
-
-    # Deduplicate consecutive identical words.
-    deduped: list[str] = []
-    prev = None
-    for w in kept:
-        if w != prev:
-            deduped.append(w)
-            prev = w
-
-    compressed = " ".join(deduped)
-    saved_tokens = max(0, estimate_tokens(text) - estimate_tokens(compressed))
-    return compressed, saved_tokens
-
 
 def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: str, body: dict) -> dict:
     """Call cloud AI API with compressed issue to save ~20% tokens."""

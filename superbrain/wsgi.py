@@ -41,6 +41,7 @@ from superbrain.license_service import (
     validate_fingerprint,
     rotate_key,
 )
+from superbrain.compression import compress_issue_v2
 
 try:
     from src.license_service import (
@@ -134,42 +135,6 @@ _STOPWORDS = frozenset({
     "must", "ought", "need", "dare", "used", "going", "able",
 })
 
-
-def compress_issue(text: str) -> tuple[str, int]:
-    """Deterministic compression to save cloud tokens before remote call."""
-    import json as _json
-
-    if not text or len(text) < 50:
-        return text, 0
-
-    collapsed = " ".join(text.split())
-
-    for phrase, abbr in sorted(_ABBREV.items(), key=lambda x: -len(x[0])):
-        if " " in phrase:
-            collapsed = collapsed.replace(phrase, abbr)
-
-    words = collapsed.split()
-    abbreviated = []
-    for w in words:
-        key = w.lower().strip(".,!?;:\"'()[]{}")
-        if key in _ABBREV:
-            suffix = w[len(key):]
-            abbreviated.append(_ABBREV[key] + suffix)
-        else:
-            abbreviated.append(w)
-
-    kept = [w for w in abbreviated if w.lower().strip(".,!?;:\"'()[]{}") not in _STOPWORDS]
-
-    deduped: list[str] = []
-    prev = None
-    for w in kept:
-        if w != prev:
-            deduped.append(w)
-            prev = w
-
-    compressed = " ".join(deduped)
-    saved_tokens = max(0, estimate_tokens(text) - estimate_tokens(compressed))
-    return compressed, saved_tokens
 
 
 def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: str, body: dict) -> dict:
@@ -422,7 +387,7 @@ class SuperbrainApp:
         provider = body.get("provider", "local").lower()
         model = body.get("model", "qwen3.5-9b")
 
-        compressed, saved_tokens = compress_issue(raw_issue)
+        compressed, saved_tokens = compress_issue_v2(raw_issue)
 
         if provider == "local":
             route_ok, response = self.router.route(compressed)
@@ -582,7 +547,7 @@ class SuperbrainApp:
         provider = body.get("provider", "openai")
 
         # Apply compression
-        compressed, saved_tokens = compress_issue(user_content)
+        compressed, saved_tokens = compress_issue_v2(user_content)
 
         try:
             result = _call_cloud_api(provider, model, compressed, cloud_key, {

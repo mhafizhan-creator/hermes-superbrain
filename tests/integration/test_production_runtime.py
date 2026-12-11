@@ -17,7 +17,7 @@ import pytest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
-from superbrain.wsgi import SuperbrainApp, compress_issue, rate_limiter  # noqa: E402
+from superbrain.wsgi import SuperbrainApp, compress_issue_v2 as compress_issue, rate_limiter  # noqa: E402
 
 
 class MockStartResponse:
