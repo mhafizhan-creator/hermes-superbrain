@@ -1,6 +1,6 @@
 [project]
 name = "superbrain"
-version = "2.0.0"
+version = "2.1.0"
 description = "superbrain — make small local models behave like larger ones via decomposition → dependency-aware solve → synthesize → verify"
 requires-python = ">=3.9"
 dependencies = [

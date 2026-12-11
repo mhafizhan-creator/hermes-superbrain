@@ -4,6 +4,8 @@ Enforces:
   • Single API key per machine (bind/unlock flow)
   • Non-transferable keys via fingerprint hashing
   • Grace-period unlocks to avoid lockout during migrations
+  • Multi-tenancy: organizations, members, roles, org-scoped keys
+  • Unlimited lifetime tier for org admins
 
 Usage (no external deps):
   python -m superbrain.license_service --host=0.0.0.0 --port=5543
@@ -69,14 +71,9 @@ def _get_fernet() -> Any:
     if _fernet is None and HAS_FERNET:
         key = _get_encryption_key()
         if key:
-            # _get_encryption_key() returns base64-encoded key from Fernet.generate_key()
-            # or raw decoded bytes from SUPERBRAIN_DB_KEY env var.
-            # Fernet constructor expects URL-safe base64-encoded 32-byte key.
             if len(key) == 32:
-                # Raw 32 bytes — encode to base64 for Fernet
                 _fernet = Fernet(base64.urlsafe_b64encode(key))
             else:
-                # Already base64-encoded string/bytes
                 _fernet = Fernet(key if isinstance(key, bytes) else key.encode("utf-8"))
     return _fernet
 
@@ -112,7 +109,6 @@ class MachineFingerprint:
     def compute(cls, include_ram: bool = True) -> "MachineFingerprint":
         import platform as _plat
 
-        # Stdlib-only: os.cpu_count() instead of psutil
         cpu_info = os.cpu_count() or 1
 
         return cls(
@@ -132,11 +128,28 @@ class MachineFingerprint:
 @dataclass(frozen=True)
 class LicenseKey:
     api_key_hash: str
-    tier: str = "free"  # free, silver, gold, platinum
+    tier: str = "free"
     created_at: float = field(default_factory=time.time)
-    is_locked: bool = False  # prevents duplicate binds
+    is_locked: bool = False
     machine_fingerprint: str | None = None
     expires_at: float | None = None
+
+
+@dataclass(frozen=True)
+class Organization:
+    org_id: str
+    name: str
+    tier: str = "free"
+    created_at: float = field(default_factory=time.time)
+    is_active: bool = True
+
+
+@dataclass(frozen=True)
+class Member:
+    org_id: str
+    member_id: str
+    role: str = "member"
+    joined_at: float = field(default_factory=time.time)
 
 
 def create_license_store() -> sqlite3.Connection:
@@ -145,12 +158,29 @@ def create_license_store() -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
 
-    # Keys are SHA256(api_key + secret_salt) to avoid plaintext exposure in DB.
     conn.executescript(
-        f"""
+        """
+        CREATE TABLE IF NOT EXISTS organizations (
+            org_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            tier TEXT NOT NULL DEFAULT "free",
+            created_at REAL NOT NULL,
+            is_active INTEGER DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS organization_members (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            org_id TEXT NOT NULL,
+            member_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',  -- admin, member, viewer
+            joined_at REAL NOT NULL,
+            UNIQUE (org_id, member_id)
+        );
+
         CREATE TABLE IF NOT EXISTS license_keys (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             api_key_hash TEXT UNIQUE NOT NULL,
+            org_id TEXT REFERENCES organizations(org_id),
             tier TEXT NOT NULL,
             created_at REAL NOT NULL,
             is_locked INTEGER DEFAULT 0,
@@ -169,15 +199,107 @@ def create_license_store() -> sqlite3.Connection:
         );
 
         CREATE INDEX IF NOT EXISTS idx_api_key ON license_keys(api_key_hash);
+        CREATE INDEX IF NOT EXISTS idx_org_id ON license_keys(org_id);
         """
     )
     return conn
 
 
 def hash_api_key(key: str) -> str:
-    # Salted SHA256 for security; no external deps.
-    salt = b"SUPERBRAIN_LICENSE_SALT_9876543210"  # Keep static across versions
+    salt = b"SUPERBRAIN_LICENSE_SALT_9876543210"
     return hashlib.sha256(key.encode("utf-8").upper() + salt).hexdigest()
+
+
+def create_organization(org_id: str, name: str, tier: str = "free") -> tuple[bool, dict[str, Any]]:
+    conn = create_license_store()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO organizations (org_id, name, tier, created_at, is_active) VALUES (?, ?, ?, ?, 1)",
+            (org_id, name, tier, time.time()),
+        )
+        conn.commit()
+        return True, {"org_id": org_id, "name": name, "tier": tier}
+    except sqlite3.IntegrityError:
+        return False, {"error": "org_id already exists"}
+    except Exception as e:
+        logger.warning("[License] create_org error", exc_info=e)
+        return False, {"error": f"db_error:{e}"}
+    finally:
+        conn.close()
+
+
+def add_member(org_id: str, member_id: str, role: str = "member") -> tuple[bool, dict[str, Any]]:
+    conn = create_license_store()
+    try:
+        cur = conn.cursor()
+        row = cur.execute("SELECT org_id FROM organizations WHERE org_id=?", (org_id,)).fetchone()
+        if not row:
+            return False, {"error": "organization not found"}
+        cur.execute(
+            "INSERT OR REPLACE INTO organization_members (org_id, member_id, role, joined_at) VALUES (?, ?, ?, ?)",
+            (org_id, member_id, role, time.time()),
+        )
+        conn.commit()
+        return True, {"org_id": org_id, "member_id": member_id, "role": role}
+    except Exception as e:
+        logger.warning("[License] add_member error", exc_info=e)
+        return False, {"error": f"db_error:{e}"}
+    finally:
+        conn.close()
+
+
+def get_org_for_key(api_key_hash: str) -> tuple[str | None, str | None]:
+    conn = create_license_store()
+    try:
+        cur = conn.cursor()
+        row = cur.execute(
+            "SELECT lk.org_id, o.tier FROM license_keys lk LEFT JOIN organizations o ON lk.org_id = o.org_id WHERE lk.api_key_hash=?",
+            (api_key_hash,),
+        ).fetchone()
+        if not row:
+            return None, None
+        return row[0], row[1]
+    except Exception as e:
+        logger.warning("[License] get_org_for_key error", exc_info=e)
+        return None, None
+    finally:
+        conn.close()
+
+
+def check_tier_limits(org_id: str | None) -> tuple[bool, str | None]:
+    if not org_id:
+        return True, None
+    conn = create_license_store()
+    try:
+        cur = conn.cursor()
+        row = cur.execute("SELECT tier, is_active FROM organizations WHERE org_id=?", (org_id,)).fetchone()
+        if not row:
+            return True, None
+        tier, is_active = row
+        if not is_active:
+            return False, "organization inactive"
+        if tier == "unlimited":
+            return True, None
+        key_count = cur.execute(
+            "SELECT COUNT(*) FROM license_keys WHERE org_id=? AND is_locked=1",
+            (org_id,),
+        ).fetchone()[0]
+        limits = {
+            "free": 1,
+            "silver": 5,
+            "gold": 15,
+            "platinum": 50,
+        }
+        max_keys = limits.get(tier, 1)
+        if key_count >= max_keys:
+            return False, f"org key limit reached ({max_keys} max for {tier} tier)"
+        return True, None
+    except Exception as e:
+        logger.warning("[License] check_tier_limits error", exc_info=e)
+        return True, None
+    finally:
+        conn.close()
 
 
 def validate_fingerprint(api_key_hash: str, expected_fp_hex: str) -> bool:
@@ -191,18 +313,17 @@ def validate_fingerprint(api_key_hash: str, expected_fp_hex: str) -> bool:
         ).fetchone()
 
         if not row:
-            return False  # Invalid or expired key
+            return False
 
         _, is_locked, _, stored_fp_encrypted = row
         if is_locked:
-            return False  # Key bound to another machine; deny unless unlock path used.
+            return False
 
-        # Decrypt stored fingerprint before comparison
         stored_fp = decrypt_field(stored_fp_encrypted) if stored_fp_encrypted else ""
         expected_fp_clean = expected_fp_hex.lower().replace("-", "")[:64] if expected_fp_hex else ""
 
         if not expected_fp_hex and api_key_hash != hash_api_key("license-service"):
-            return False  # Fallback for CLI health checks
+            return False
 
         match = stored_fp.lower().replace("-", "")[:64] == expected_fp_clean
         logger.debug(
@@ -217,26 +338,28 @@ def validate_fingerprint(api_key_hash: str, expected_fp_hex: str) -> bool:
             conn.close()
 
 
-def bind_machine(api_key_hash: str, new_fingerprint_hex: str) -> tuple[bool, dict[str, Any]]:
+def bind_machine(api_key_hash: str, new_fingerprint_hex: str, org_id: str | None = None) -> tuple[bool, dict[str, Any]]:
     conn = create_license_store()
     try:
         cur = conn.cursor()
 
-        # Prevent duplicate binds while binding.
+        allowed, limit_msg = check_tier_limits(org_id)
+        if not allowed:
+            return False, {"error": limit_msg}
+
         cur.execute("SELECT is_locked FROM license_keys WHERE api_key_hash=?", (api_key_hash,))
         existing = cur.fetchone()
         if not existing:
-            # Auto-create the key if it doesn't exist (self-service onboarding)
             cur.execute(
                 """
                 INSERT INTO license_keys (api_key_hash, tier, created_at, is_locked,
-                                          machine_fingerprint, expires_at)
-                VALUES (?, 'free', ?, 0, NULL, NULL)
+                                          machine_fingerprint, expires_at, org_id)
+                VALUES (?, ?, ?, 0, NULL, NULL, ?)
                 """,
-                (api_key_hash, time.time()),
+                (api_key_hash, "unlimited" if org_id else "free", time.time(), org_id),
             )
-            existing = (0,)  # Not locked, ready to bind
-        if existing[0]:  # Already locked → invalid state for bind
+            existing = (0,)
+        if existing[0]:
             return False, {"error": "already_locked"}
 
         cur.execute(
@@ -245,14 +368,14 @@ def bind_machine(api_key_hash: str, new_fingerprint_hex: str) -> tuple[bool, dic
             SET is_locked=1, machine_fingerprint=?, expires_at=?
             WHERE api_key_hash=?;
             """,
-            (encrypt_field(new_fingerprint_hex or ""), time.time() + 3600 * 24 * 7, api_key_hash),  # 7-day grace lock
+            (encrypt_field(new_fingerprint_hex or ""), time.time() + 3600 * 24 * 7, api_key_hash),
         )
 
         logger.info(
-            "[License] bound key %s → fp=%s", api_key_hash, (new_fingerprint_hex or "")[:8]
+            "[License] bound key %s → fp=%s org=%s", api_key_hash, (new_fingerprint_hex or "")[:8], org_id
         )
         conn.commit()
-        return True, {"success": True, "grace_period_hours": 168}
+        return True, {"success": True, "grace_period_hours": 168, "org_id": org_id}
     except Exception as e:
         logger.warning("[License] bind error", exc_info=e)
         return False, {"error": f"db_error:{e}"}
@@ -274,7 +397,6 @@ def unlock_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
         if not row[0]:
             return False, {"error": "not_bound"}
 
-        # Remove fingerprint lock temporarily so it can be re-bound.
         cur.execute(
             """
             UPDATE license_keys SET is_locked=0, machine_fingerprint=NULL WHERE api_key_hash=?;
@@ -294,11 +416,6 @@ def unlock_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
 
 
 def rotate_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
-    """Rotate an API key: invalidate old hash, create new one bound to same machine.
-
-    Returns (ok, {"new_api_key": "...", "new_api_key_hash": "..."})
-    The caller must deliver new_api_key to the user out-of-band.
-    """
     import secrets as _secrets
 
     conn = None
@@ -306,25 +423,22 @@ def rotate_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
         conn = create_license_store()
         cur = conn.cursor()
 
-        # Verify the old key exists and is bound
         row = cur.execute(
-            "SELECT is_locked, machine_fingerprint, tier FROM license_keys WHERE api_key_hash=?",
+            "SELECT is_locked, machine_fingerprint, tier, org_id FROM license_keys WHERE api_key_hash=?",
             (api_key_hash,),
         ).fetchone()
         if not row:
             return False, {"error": "not_found"}
-        is_locked, fingerprint_encrypted, tier = row
+        is_locked, fingerprint_encrypted, tier, org_id = row
 
-        # Generate new key
         new_api_key = _secrets.token_urlsafe(32)
         new_key_hash = hash_api_key(new_api_key)
 
-        # Insert new key record (copy tier and fingerprint from old)
         cur.execute(
             """
             INSERT INTO license_keys (api_key_hash, tier, created_at, is_locked,
-                                      machine_fingerprint, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+                                      machine_fingerprint, expires_at, org_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_key_hash,
@@ -333,10 +447,10 @@ def rotate_key(api_key_hash: str) -> tuple[bool, dict[str, Any]]:
                 1 if is_locked else 0,
                 fingerprint_encrypted,
                 None,
+                org_id,
             ),
         )
 
-        # Invalidate old key (delete it)
         cur.execute(
             "DELETE FROM license_keys WHERE api_key_hash=?",
             (api_key_hash,),
@@ -358,8 +472,15 @@ def health_check() -> tuple[bool, dict[str, Any]]:
     try:
         conn = create_license_store()
         cur = conn.cursor()
-        row_count = cur.execute("SELECT COUNT(*) FROM license_keys").fetchone()[0]
-        return True, {"status": "ok", "license_keys_count": row_count}
+        key_count = cur.execute("SELECT COUNT(*) FROM license_keys").fetchone()[0]
+        org_count = cur.execute("SELECT COUNT(*) FROM organizations").fetchone()[0]
+        member_count = cur.execute("SELECT COUNT(*) FROM organization_members").fetchone()[0]
+        return True, {
+            "status": "ok",
+            "license_keys_count": key_count,
+            "organizations_count": org_count,
+            "members_count": member_count,
+        }
     except Exception as e:
         logger.warning("[License] health check error", exc_info=e)
         return False, {"error": str(e)}
@@ -432,8 +553,9 @@ class LicenseServiceHandler(StdlibHandler):
         if self.path.rstrip("/") == "/bind":
             api_key = body.get("api_key", "")
             fp = body.get("fingerprint", "")
+            org_id = body.get("org_id", "")
             key_hash = hash_api_key(api_key)
-            ok, info = bind_machine(key_hash, fp)
+            ok, info = bind_machine(key_hash, fp, org_id)
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -443,6 +565,26 @@ class LicenseServiceHandler(StdlibHandler):
             api_key = body.get("api_key", "")
             key_hash = hash_api_key(api_key)
             ok, info = unlock_key(key_hash)
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(info).encode("utf-8"))
+
+        elif self.path.rstrip("/") == "/org/create":
+            org_id = body.get("org_id", "")
+            name = body.get("name", "")
+            tier = body.get("tier", "free")
+            ok, info = create_organization(org_id, name, tier)
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(info).encode("utf-8"))
+
+        elif self.path.rstrip("/") == "/member/add":
+            org_id = body.get("org_id", "")
+            member_id = body.get("member_id", "")
+            role = body.get("role", "member")
+            ok, info = add_member(org_id, member_id, role)
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

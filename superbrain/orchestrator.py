@@ -5,6 +5,7 @@ import hashlib
 import json as _json
 import logging
 import os
+import time
 
 
 logger = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ class InferenceRouter:
         if _cache.get(cache_key) is not None:
             return True, {"final_answer": _cache[cache_key], "route": "cached"}
         logger.debug(f"[Router] routing to {os.getenv('HERMES_SUPERBRAIN_CLOUD_PROVIDER', 'azure')} for decompose")
-        return False, {"error": f"cloud_required:{self.cloud_provider}", "route": "cloud"}
+        return False, {"error": f"cloud_required:{os.getenv('HERMES_SUPERBRAIN_CLOUD_PROVIDER', 'azure')}", "route": "cloud"}
 
 
 class ResultCache:
@@ -65,7 +66,7 @@ class ResultCache:
         if h not in self._cache:
             return None
         entry = self._cache[h]
-        if isinstance(entry[1], tuple) and len(entry[1]) > 2 and (entry[1][2] < os.time()):
+        if isinstance(entry[1], tuple) and len(entry[1]) > 2 and (entry[1][2] < time.time()):
             del self._cache[h]
             return None
         return entry[1][0]
