@@ -17,6 +17,27 @@ import pytest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
+# Add gateway directory for FreeReasoningBrain imports - MUST be before hermes-agent
+GATEWAY_ROOT = r"C:\Users\User\gateway"
+if GATEWAY_ROOT not in sys.path:
+    sys.path.insert(0, GATEWAY_ROOT)
+
+# Also ensure hermes-agent is in path but AFTER gateway
+HERMES_AGENT = r"C:\Users\User\AppData\Local\hermes\hermes-agent"
+if HERMES_AGENT not in sys.path:
+    sys.path.insert(1, HERMES_AGENT)  # Insert at position 1 (after gateway)
+
+# Explicitly import FreeReasoningBrain first to ensure it's loaded from our gateway
+import importlib.util
+engine_init_path = os.path.join(GATEWAY_ROOT, "context", "engine", "__init__.py")
+spec = importlib.util.spec_from_file_location(
+    "gateway.context.engine", 
+    engine_init_path
+)
+gateway_context_engine = importlib.util.module_from_spec(spec)
+sys.modules["gateway.context.engine"] = gateway_context_engine
+spec.loader.exec_module(gateway_context_engine)
+
 from superbrain.wsgi import SuperbrainApp, compress_issue_v2 as compress_issue, rate_limiter  # noqa: E402
 
 

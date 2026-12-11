@@ -12,6 +12,11 @@ import pytest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
+# Add gateway directory FIRST so it takes precedence over hermes-agent's gateway
+GATEWAY_ROOT = r"C:\Users\User\gateway"
+if GATEWAY_ROOT not in sys.path:
+    sys.path.insert(0, GATEWAY_ROOT)
+
 HERMES_AGENT = r"C:\Users\User\AppData\Local\hermes\hermes-agent"
 if HERMES_AGENT not in sys.path:
     sys.path.insert(0, HERMES_AGENT)

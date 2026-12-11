@@ -27,7 +27,11 @@ from superbrain.metrics import (
 )
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
 from superbrain.ratelimit import RateLimiter, TIER_LIMITS
-from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL
+from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL, ReasoningResult, ThinkingBlock, EFFORT_GATES
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..', 'gateway'))
+from gateway.context.engine import FreeReasoningBrain
 from superbrain.auth import (
     issue_access_token,
     issue_refresh_token,
@@ -221,12 +225,102 @@ def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: s
         return _json.loads(resp.read().decode("utf-8"))
 
 
+from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
+from superbrain.ratelimit import RateLimiter, TIER_LIMITS
+from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL, ReasoningResult, ThinkingBlock, EFFORT_GATES
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..', 'gateway'))
+from gateway.context.engine import FreeReasoningBrain
+
+
+class FreeReasoningBrainAdapter:
+    """Adapter to make FreeReasoningBrain compatible with SuperBrain's reason() interface."""
+    
+    def __init__(self):
+        self.brain = FreeReasoningBrain()
+    
+    def reason(self, issue: str, effort: str = "medium", model: str | None = None,
+               cloud_api_key: str | None = None, provider: str | None = None,
+               tools: list[dict] | None = None, token_budget_total: int = 1048576,
+               planner_mode: bool = False, prev_signature: str = "") -> ReasoningResult:
+        """Adapter to make FreeReasoningBrain compatible with SuperBrain's reason() interface."""
+        thinking_md, final_answer = self.brain.process(issue)
+        
+        # Parse thinking blocks from markdown
+        thinking_blocks = []
+        if thinking_md:
+            # Parse the markdown thinking blocks
+            blocks = thinking_md.split("\n\n")
+            for block in blocks:
+                if block.startswith("SCOPE:") or block.startswith("DECONSTRUCT:") or \
+                   block.startswith("THINK_1:") or block.startswith("THINK_2:") or \
+                   block.startswith("THINK_3:") or block.startswith("GATEKEEPER:"):
+                    gate_name = block.split(":")[0].lower()
+                    if gate_name == "deconstruct":
+                        gate_name = "evidence"
+                    elif gate_name == "think_1":
+                        gate_name = "scope"
+                    elif gate_name == "think_2":
+                        gate_name = "evidence"
+                    elif gate_name == "think_3":
+                        gate_name = "attack"
+                    gate = gate_name if gate_name in ["scope", "evidence", "attack", "verify", "report"] else "scope"
+                    content = block.split(":", 1)[1].strip() if ":" in block else block
+                    thinking_blocks.append(ThinkingBlock(
+                        gate=gate,
+                        thinking=content,
+                        reasoning_tokens=len(content) // 4,
+                        latent_passes=1,
+                        rlvr_score=1.0
+                    ))
+        
+        # Determine gates based on effort
+        effort_map = {
+            "none": ["report"],
+            "low": ["scope", "report"],
+            "medium": ["scope", "evidence", "verify", "report"],
+            "high": ["scope", "evidence", "attack", "verify", "report"],
+            "xhigh": ["scope", "evidence", "attack", "verify", "attack", "verify", "report"],
+            "max": ["scope", "evidence", "attack", "verify", "attack", "verify", "report"],
+        }
+        gates = EFFORT_GATES.get(effort, EFFORT_GATES["medium"])
+        
+        # Estimate tokens
+        total_tokens = len(thinking_md) // 4 + len(final_answer) // 4
+        
+        return ReasoningResult(
+            issue=issue,
+            effort=effort,
+            thinking=[{"gate": b.gate, "thinking": b.thinking, "signature": "", "reasoning_tokens": b.reasoning_tokens, "latent_passes": b.latent_passes, "rlvr_score": b.rlvr_score} for b in thinking_blocks],
+            answer=final_answer,
+            reasoning_tokens=total_tokens,
+            gates=list(gates),
+            model="free-reasoning-brain",
+            provider="local",
+            signature="",
+            tool_calls=[],
+            tool_results={},
+            latent_passes_total=0,
+            rlvr_scores={},
+            ultra_mode=False,
+            subagent_results=[],
+            token_budget={"total": 1048576, "used": 0, "remaining": 1048576, "input_tokens": 0, "thinking_tokens": 0, "output_tokens": 0},
+            prefix_cache_hits=0,
+            ipi_events=[],
+            lean_savings=0,
+            decode_hops=1,
+            planner_mode=False,
+            executor_results=[],
+        )
+
+
 class SuperbrainApp:
     """WSGI application wrapping the superbrain API."""
 
     def __init__(self) -> None:
         self.router = InferenceRouter()
-        self.reasoning = ReasoningEngine()
+        self.reasoning = FreeReasoningBrain()
 
     def __call__(self, environ: dict[str, Any], start_response: Any) -> list[bytes]:
         method = environ.get("REQUEST_METHOD", "GET")
