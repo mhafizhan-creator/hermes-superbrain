@@ -34,13 +34,13 @@ def _get_secret() -> str:
     return _os.getenv("SUPERBRAIN_JWT_SECRET", DEFAULT_SECRET)
 
 
-def issue_access_token(subject: str, ttl_seconds: int = 900, secret: str | None = None) -> str:
+def issue_access_token(subject: str, ttl_seconds: int = 900, secret: str | None = None, never_expire: bool = False) -> str:
     """Issue a short-lived access token.
 
     Payload:
       sub — subject (API key hash or machine fingerprint)
       iat — issued at
-      exp — expiry
+      exp — expiry (omitted when never_expire=True)
       typ — "access"
     """
     secret = secret or _get_secret()
@@ -48,9 +48,10 @@ def issue_access_token(subject: str, ttl_seconds: int = 900, secret: str | None 
     payload = {
         "sub": subject,
         "iat": now,
-        "exp": now + ttl_seconds,
         "typ": "access",
     }
+    if not never_expire:
+        payload["exp"] = now + ttl_seconds
     if HAS_PYJWT:
         return jwt.encode(payload, secret, algorithm="HS256")  # type: ignore[attr-defined]
     # Fallback: manual HS256 JWT
@@ -78,12 +79,18 @@ def validate_token(token: str, secret: str | None = None, expect_type: str = "ac
     secret = secret or _get_secret()
     try:
         if HAS_PYJWT:
-            payload = jwt.decode(token, secret, algorithms=["HS256"])  # type: ignore[attr-defined]
+            # Tokens without 'exp' field (never_expire=True) are always valid
+            payload = jwt.decode(token, secret, algorithms=["HS256"], options={"verify_exp": False})  # type: ignore[attr-defined]
+            # Manual expiry check: if 'exp' is present and past, reject
+            exp = payload.get("exp")
+            if exp is not None and exp < time.time():
+                return None
         else:
             payload = _decode_jwt(token, secret)
+            exp = payload.get("exp")
+            if exp is not None and exp < time.time():
+                return None
         if payload.get("typ") != expect_type:
-            return None
-        if payload.get("exp", 0) < time.time():
             return None
         return payload
     except Exception:

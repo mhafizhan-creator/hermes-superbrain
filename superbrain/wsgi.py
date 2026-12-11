@@ -811,8 +811,9 @@ class SuperbrainApp:
     def _handle_auth_token(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
         """Issue access + refresh token from an API key.
 
-        Body: {"api_key": "..."}
-        Returns: {"access_token": "...", "refresh_token": "...", "expires_in": 900}
+        Body: {"api_key": "...", "never_expire": false}
+        Returns: {"access_token": "...", "refresh_token": "...", "expires_in": 900, "token_type": "Bearer"}
+        When never_expire=true: access_token has no exp field (lifetime), refresh_token is 1 year.
         """
         import json as _json
         import os as _os
@@ -820,18 +821,21 @@ class SuperbrainApp:
         data = self._read_body(environ)
         body = _json.loads(data.decode("utf-8")) if data else {}
         api_key = body.get("api_key", "")
+        never_expire = body.get("never_expire", False)
 
         if not api_key:
             return "400 Bad Request", _json.dumps({"error": "api_key required"}).encode("utf-8")
 
         key_hash = hash_api_key(api_key)
-        access = issue_access_token(key_hash)
-        refresh = issue_refresh_token(key_hash)
+        access = issue_access_token(key_hash, never_expire=never_expire)
+        refresh = issue_refresh_token(key_hash, ttl_seconds=31536000 if never_expire else 604800)
+        expires_in = 0 if never_expire else 900
         return "200 OK", _json.dumps({
             "access_token": access,
             "refresh_token": refresh,
-            "expires_in": 900,
+            "expires_in": expires_in,
             "token_type": "Bearer",
+            "never_expire": never_expire,
         }).encode("utf-8")
 
     def _handle_auth_refresh(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
