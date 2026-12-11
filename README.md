@@ -122,6 +122,154 @@ flowchart TD
 
 See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
 
+---
+
+## FreeReasoningBrain — Hermes' Native Reasoning Brain
+
+> **Your agent's second brain.** A hybrid reasoning engine that blends three frontier architectures into one autoloaded, provider-agnostic context engine.
+
+### 🧠 What It Is
+
+`FreeReasoningBrain` is Hermes' native reasoning brain — a **hybrid reasoning engine** that blends three frontier architectures into one autoloaded, provider-agnostic context engine. It runs as a Hermes context engine plugin, autoloaded at gateway restart, exposing a `reason` tool that any agent can call.
+
+### 🧩 The Hybrid Architecture
+
+| Architecture | What It Contributes |
+|--------------|---------------------|
+| **Claude Fable (Anthropic)** | Adaptive thinking blocks, gated reasoning steps (SCOPE → DECONSTRUCT → THINK_1 → THINK_2 → [THINK_3] → GATEKEEPER → SYNTHESIZE), self-verification with re-attack recovery, chained signatures for cross-turn continuity |
+| **ChatGPT Astra (OpenAI)** | Multi-pass reasoning depth (Light → Medium → Extra High → Ultra), RLVR scoring per gate, recurrent latent refinement passes, Ultra Mode parallel subagents |
+| **Gemini 4 Neon (Google)** | Unified 1M token pool, background long-decode chaining (64K hops), lean token calibration (~50-60% fewer tokens), planner-executor (Antigravity Orchestrator), implicit prefix caching (4K+ tokens, 95% hit rate), IPI hardening |
+
+### 🔄 The 7-Gate Reasoning Pipeline
+
+```
+SCOPE → DECONSTRUCT → THINK_1 (fast) → THINK_2 (slow) → [THINK_3 (deep)] → GATEKEEPER → SYNTHESIZE
+```
+
+Each gate emits a **thinking block** with:
+- **Chained signatures** for cross-turn reasoning continuity
+- **RLVR scores** per gate (0.0–1.0 consistency rating)
+- **Latent refinement passes** (configurable per effort level)
+- **Token budget tracking** across the unified 1M-token pool
+
+### ⚡ Planner-Executor (Antigravity Orchestrator)
+
+Enable `planner_mode: true` to split complex issues into parallel subagent passes:
+- **Planner** decomposes into independent sub-tasks
+- **Executor** (fast local model) executes routine sub-tasks
+- **Verifier** cross-checks subagent consistency
+- Results folded back into main reasoning trace
+
+### 🛡️ IPI Hardening (Indirect Prompt Injection)
+
+All tool results are sanitized before re-entering the reasoning loop:
+- Strips instruction-override attempts
+- Removes system-prompt leakage
+- Blocks jailbreak patterns
+- Truncates excessive output (8K char limit)
+
+### 🎯 Provider-Agnostic
+
+| Provider | Model | Use Case |
+|----------|-------|----------|
+| **Local (default)** | `qwen3.5-9b-the-defiant-fable` (LM Studio) | Private, zero-cost, offline-capable |
+| **NVIDIA** | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Visual + reasoning, high throughput |
+| **DeepSeek** | `deepseek-chat` | Cost-efficient reasoning |
+| **OpenAI** | `gpt-4o-mini` / `gpt-4o` | General purpose |
+| **Anthropic** | `claude-3.5-sonnet` | Long context, careful reasoning |
+| **xAI** | `grok-3` | Real-time + reasoning |
+| **Mistral** | `mistral-large-latest` | Multilingual + reasoning |
+| **Gemini** | `gemini-2.0-flash` | Speed + large context |
+| **Cohere** | `command-r-plus` | RAG + reasoning |
+| **Generic** | Any OpenAI-compatible | Custom endpoints |
+
+### 🚀 Quick Start
+
+```bash
+# Activate (one-time)
+hermes config set context.engine reasoning-engine
+hermes gateway restart
+
+# Use from any chat
+/reason "Explain why OTDR traces are non-linear at splice points" --effort high
+
+# Or via API
+curl -X POST http://127.0.0.1:8765/v1/reason \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"issue": "Design a 12km fault-tolerant fiber network", "effort": "high", "planner_mode": true}'
+```
+
+### 🎛️ Effort Levels
+
+| Effort | Gates | Latent Passes | Ultra Mode | Use Case |
+|--------|-------|---------------|------------|----------|
+| `none` | REPORT only | 1 | ❌ | Instant answer |
+| `low` | SCOPE + REPORT | 2 | ❌ | Quick check |
+| `medium` | SCOPE→EVIDENCE→VERIFY→REPORT | 3 | ❌ | Balanced |
+| `high` | + ATTACK | 4 | ❌ | Deep analysis |
+| `xhigh` | + ATTACK×2 | 6 | ✅ | Complex |
+| `max` | + ATTACK×2 | 8 | ✅ | Maximum depth |
+
+### 🔌 Provider Switching
+
+```bash
+# Local (default) — LM Studio on 127.0.0.1:1234
+/reason "Your issue" --provider auto
+
+# Cloud — NVIDIA
+/reason "Your issue" --provider nvidia --cloud-api-key $NVIDIA_API_KEY
+
+# Cloud — DeepSeek
+/reason "Your issue" --provider deepseek --cloud-api-key $DEEPSEEK_API_KEY
+```
+
+### 📊 Example Output
+
+```json
+{
+  "issue": "Why is OTDR trace non-linear at splice points?",
+  "effort": "high",
+  "gates": ["scope", "evidence", "attack", "verify", "report"],
+  "thinking": [
+    {"gate": "scope", "thinking": "SCOPE: Problem restated...", "rlvr_score": 0.88, "latent_passes": 4},
+    {"gate": "evidence", "thinking": "EVIDENCE: Physics of splice loss...", "rlvr_score": 0.85, "latent_passes": 4},
+    {"gate": "attack", "thinking": "ATTACK: Challenging assumptions...", "rlvr_score": 0.82, "latent_passes": 4},
+    {"gate": "verify", "thinking": "VERIFY: Consistency check...", "rlvr_score": 0.91, "latent_passes": 4},
+    {"gate": "report", "thinking": "FINAL ANSWER...", "rlvr_score": 0.94, "latent_passes": 1}
+  ],
+  "answer": "OTDR non-linearity at splices stems from...",
+  "reasoning_tokens": 4187,
+  "latent_passes_total": 17,
+  "rlvr_scores": {"scope": 0.88, "evidence": 0.85, "attack": 0.82, "verify": 0.91, "report": 0.94},
+  "decode_hops": 1,
+  "lean_savings": 1247,
+  "provider": "local",
+  "model": "qwen3.5-9b-the-defiant-fable",
+  "signature": "a1b2c3d4..."
+}
+```
+
+---
+
+## Free vs paid
+
+| | Free (this repo) | Paid (coming soon) |
+|---|---|---|
+| **Stack** | Hermes + LM Studio / Ollama + cloud AI APIs | Hermes + cloud AI APIs |
+| **Local AI** | Yes (LM Studio / Ollama) | Yes |
+| **Cloud AI APIs** | Yes (OpenAI, DeepSeek, NVIDIA, xAI, Mistral, Anthropic, Gemini, Cohere, generic OpenAI-compatible) with compression | Yes |
+| **Cloud token savings (~20%)** | Yes — `compress_issue` applied to remote calls | Yes |
+| **License keys** | Not required | RM10 / RM20 / RM50 per month tiers |
+| **Machine fingerprint binding** | Optional | Yes — non-transferable keys, 7-day grace unlock |
+| **License service** | SQLite store, real validation | stdlib HTTP service, gateway plugin autoload |
+| **Multi-key tier enforcement** | No | Yes — 1 / 2–5 / 5–15 keys |
+| **Cost** | FREE forever | Subscription |
+
+**Local-first by default.** Cloud-backed calls are opt-in — set `CLOUD_API_KEY` and use `provider: "openai"`, `"deepseek"`, `"nvidia"`, `"xai"`, `"mistral"`, `"anthropic"`, `"gemini"`, `"cohere"`, or `"generic"` in your request. For `"generic"`, also supply `base_url` pointing to any OpenAI-compatible endpoint.
+
+See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
+
 ## Installation
 
 ```bash
