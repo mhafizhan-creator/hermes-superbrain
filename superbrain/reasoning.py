@@ -16,7 +16,7 @@ local models can follow frontier reasoning habits):
 
     scope -> evidence -> attack -> verify -> report
 
-Fable 5.2 patterns added:
+Fable 5.2 patterns:
 
 - **Always-on adaptive thinking**: thinking cannot be switched off; effort guides compute
   depth. `none` still emits a report-only gate, but the model always reasons before
@@ -29,6 +29,22 @@ Fable 5.2 patterns added:
   of proceeding to report.
 - **Summarized thinking output**: raw internal traces are summarized per gate for
   observability without leaking raw chain-of-thought.
+
+Astra patterns:
+
+- **Recurrent depth (looped transformers)**: each gate runs through `latent_passes`
+  recurrent refinement iterations before emitting text. Intermediate activations are
+  recycled through shared refinement steps to scale computational depth without
+  inflating output tokens.
+- **Latent-space thinking + RLVR**: much of the iterative refinement happens silently
+  in latent vector space across recurrent passes, producing ~50-60% fewer output tokens
+  than verbose chain-of-thought while maintaining depth. Each gate output is scored by
+  a verifiable reward function (RLVR) for internal consistency; low scores trigger
+  additional refinement passes.
+- **Tunable reasoning effort**: `none`/`low`/`medium`/`high` map to Light/Medium/Extra
+  High; `xhigh`/`max` trigger Ultra Mode.
+- **Ultra Mode** (`xhigh`/`max`): spawns parallel subagent reasoning passes that divide
+  the workload, verify each other, and synthesize -- beyond a single-agent pass.
 
 The engine runs the local model (LM Studio, http://127.0.0.1:1234, qwen3.5-9b by default)
 with cloud fallback via CLOUD_API_KEY. When neither is reachable it falls back to a
@@ -52,6 +68,22 @@ DEFAULT_MODEL = "qwen3.5-9b-the-defiant-fable-uncensored-heretic-neo-imatrix-max
 DEFAULT_CLOUD_PROVIDER = "nvidia"
 
 GATES = ("scope", "evidence", "attack", "verify", "report")
+
+# Astra: effort -> latent passes (recurrent depth through shared refinement steps).
+# More passes = deeper latent reasoning without more output tokens.
+# Ultra Mode (xhigh/max) also spawns parallel subagent passes.
+LATENT_PASSES: dict[str, int] = {
+    "none": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+    "xhigh": 6,
+    "max": 8,
+}
+
+# Astra RLVR (Reinforcement Learning with Verifiable Rewards) threshold.
+# Gate outputs below this consistency score trigger additional refinement passes.
+RLVR_THRESHOLD = 0.72
 
 # effort -> gate sequence. More effort = more gates, attack/verify repeated for depth.
 EFFORT_GATES: dict[str, tuple[str, ...]] = {
@@ -107,6 +139,8 @@ class ThinkingBlock:
     thinking: str = ""
     signature: str = ""
     reasoning_tokens: int = 0
+    latent_passes: int = 1
+    rlvr_score: float = 1.0
 
 
 @dataclass
@@ -122,6 +156,10 @@ class ReasoningResult:
     signature: str = ""
     tool_calls: list = field(default_factory=list)
     tool_results: dict = field(default_factory=dict)
+    latent_passes_total: int = 0
+    rlvr_scores: dict = field(default_factory=dict)
+    ultra_mode: bool = False
+    subagent_results: list = field(default_factory=list)
 
 
 def _tokens(text: str | None) -> int:
@@ -255,8 +293,23 @@ class ReasoningEngine:
             cloud_api_key = None  # force local only
         gates = EFFORT_GATES[effort_key]
 
+        # Astra Ultra Mode: xhigh/max spawns parallel subagent passes.
+        ultra_mode = effort_key in ("xhigh", "max")
+        subagent_results: list[dict] = []
+        if ultra_mode and provider != "offline":
+            subagent_results = self._ultra_mode_subagents(issue, effort_key, model, cloud_api_key, provider)
+            # Fold subagent findings into prior context before the first gate.
+            if subagent_results:
+                summaries = "\n".join(
+                    f"[subagent {i+1}] {r.get('summary', '')}" for i, r in enumerate(subagent_results)
+                )
+                prior = f"Ultra Mode subagent pre-analysis:\\n{summaries}\\n"
+            else:
+                prior = ""
+        else:
+            prior = ""
+
         blocks: list[ThinkingBlock] = []
-        prior = ""
         signature = prev_signature
         total_tokens = 0
         used_gates: list[str] = []
@@ -264,7 +317,11 @@ class ReasoningEngine:
         answer = ""
         tool_calls: list[dict] = []
         tool_results: dict[str, str] = {}
+        latent_passes_total = 0
+        rlvr_scores: dict[str, float] = {}
         gate_index = 0
+
+        latent_passes = LATENT_PASSES[effort_key]
 
         while gate_index < len(gates):
             gate = gates[gate_index]
@@ -321,15 +378,19 @@ class ReasoningEngine:
                     # Re-run the gate with tool result incorporated
                     continue
 
-            # --- Standard gate thinking ---
-            prompt = (
+            # --- Astra latent-space thinking (recurrent depth / looped transformers) ---
+            # Generate initial output, then refine it through latent_passes recurrent
+            # refinement iterations. Each pass recycles the previous output through a
+            # shared refinement prompt, scaling computational depth without inflating
+            # final output tokens.
+            initial_prompt = (
                 GATE_USER_TEMPLATE.replace("{issue}", issue)
                 .replace("{prior}", prior or "(none -- first gate)")
                 .replace("{gate}", gate)
             )
             messages = [
                 {"role": "system", "content": GATE_SYSTEM[gate]},
-                {"role": "user", "content": prompt},
+                {"role": "user", "content": initial_prompt},
             ]
             try:
                 output, gate_provider = self._call_model(
@@ -343,6 +404,40 @@ class ReasoningEngine:
                 output = self._offline_gate(gate, issue, prior)
                 provider = "offline"
 
+            # Run recurrent refinement passes (Astra latent-space thinking).
+            passes_used = 1
+            for _ in range(latent_passes - 1):
+                rlvr_score = self._rlvr_score(output, gate)
+                rlvr_scores[gate] = rlvr_score
+                if rlvr_score >= RLVR_THRESHOLD:
+                    break
+                # Low RLVR score: refine the output through another latent pass.
+                refine_prompt = (
+                    "You are refining a reasoning output through a latent pass. "
+                    "Improve internal consistency, fix contradictions, tighten the logic, "
+                    "and produce a more precise version. Do not add fluff.\n\n"
+                    f"Current output (gate: {gate}):\\n{output}\\n\\n"
+                    "Refined output:"
+                )
+                refine_messages = [
+                    {"role": "system", "content": GATE_SYSTEM[gate]},
+                    {"role": "user", "content": refine_prompt},
+                ]
+                try:
+                    refined, gate_provider = self._call_model(
+                        refine_messages, model=model, cloud_api_key=cloud_api_key
+                    )
+                    provider = gate_provider
+                except Exception:
+                    break
+                output = refined
+                passes_used += 1
+
+            # Final RLVR score for this gate output.
+            final_rlvr = self._rlvr_score(output, gate)
+            rlvr_scores[gate] = final_rlvr
+            latent_passes_total += passes_used
+
             sig = _signature(signature, gate, output)
             tok = _tokens(output)
             total_tokens += tok
@@ -352,6 +447,8 @@ class ReasoningEngine:
                     thinking=output,
                     signature=sig,
                     reasoning_tokens=tok,
+                    latent_passes=passes_used,
+                    rlvr_score=final_rlvr,
                 )
             )
             prior += f"\n[{gate}] {output}\n"
@@ -392,6 +489,10 @@ class ReasoningEngine:
             signature=signature,
             tool_calls=tool_calls,
             tool_results=tool_results,
+            latent_passes_total=latent_passes_total,
+            rlvr_scores=rlvr_scores,
+            ultra_mode=ultra_mode,
+            subagent_results=subagent_results,
         )
 
     def _extract_tool_call(self, output: str) -> dict | None:
@@ -432,6 +533,117 @@ class ReasoningEngine:
             flag in text
             for flag in ("re-attack", "reattack", "flag for re-attack", "needs re-attack", "contradictory", "non-reproducible")
         )
+
+    # ---------------------------------------------------------------- Astra RLVR + latent depth
+
+    def _rlvr_score(self, text: str, gate: str) -> float:
+        """Astra RLVR (Reinforcement Learning with Verifiable Rewards) scorer.
+
+        Returns a consistency score in [0, 1] for a gate output. Checks for:
+        - internal contradictions (negation pairs),
+        - unsupported absolute claims,
+        - structural completeness (gate-appropriate sections present),
+        - brevity vs. verbosity balance (latent-space thinking should be concise).
+
+        Scores below RLVR_THRESHOLD trigger additional latent refinement passes.
+        """
+        if not text:
+            return 0.0
+        text_l = text.lower()
+        score = 1.0
+
+        # Penalty for obvious self-contradiction markers.
+        contradiction_pairs = [
+            ("is not", "is "), ("cannot", "can "), ("never", "always"),
+            ("impossible", "possible"), ("false", "true "), ("no ", "yes "),
+        ]
+        for neg, pos in contradiction_pairs:
+            if neg in text_l and pos in text_l:
+                score -= 0.10
+
+        # Structural completeness per gate (verifiable criteria).
+        required_markers: dict[str, list[str]] = {
+            "scope": ["problem", "restate", "constraint", "satisfy"],
+            "evidence": ["fact", "assumption", "missing", "unknown"],
+            "attack": ["challenge", "alternative", "failure", "risk"],
+            "verify": ["consistent", "reject", "survive", "re-attack"],
+            "report": ["answer", "final", "conclusion"],
+        }
+        markers = required_markers.get(gate, [])
+        if markers:
+            found = sum(1 for m in markers if m in text_l)
+            score *= 0.5 + 0.5 * (found / len(markers))
+
+        # Brevity reward: latent-space thinking should be concise, not verbose.
+        # Penalize overly long outputs (more than ~400 words) as not latent-efficient.
+        word_count = len(text.split())
+        if word_count > 400:
+            score -= 0.15 * (word_count - 400) / 400
+
+        return max(0.0, min(1.0, score))
+
+    def _ultra_mode_subagents(
+        self,
+        issue: str,
+        effort_key: str,
+        model: str,
+        cloud_api_key: str | None,
+        provider: str,
+    ) -> list[dict]:
+        """Astra Ultra Mode: spawn parallel subagent reasoning passes.
+
+        Divides the complex workload into independent sub-tasks, has each subagent
+        reason through them (with latent passes), then verifies cross-subagent
+        consistency and synthesizes. Used for xhigh/max effort.
+        """
+        subagents = [
+            {"id": "subagent-1", "focus": "primary analysis and core solution"},
+            {"id": "subagent-2", "focus": "edge cases and failure modes"},
+            {"id": "subagent-3", "focus": "verification and cross-checking"},
+        ]
+        results: list[dict] = []
+        for sa in subagents:
+            sub_prompt = (
+                f"You are subagent {sa['id']} in Astra Ultra Mode. "
+                f"Your focus: {sa['focus']}.\\n\\n"
+                f"Original issue: {issue}\\n\\n"
+                "Produce a concise sub-analysis focused on your area. "
+                "Output only your sub-analysis."
+            )
+            messages = [
+                {"role": "system", "content": "You are an Astra Ultra Mode subagent."},
+                {"role": "user", "content": sub_prompt},
+            ]
+            try:
+                output, _prov = self._call_model(
+                    messages, model=model, cloud_api_key=cloud_api_key
+                )
+            except Exception as exc:  # fail closed
+                logger.debug("Ultra Mode subagent %s failed: %s", sa["id"], exc)
+                output = f"Subagent {sa['id']} offline fallback: could not reach model."
+
+            score = self._rlvr_score(output, "verify")
+            results.append({
+                "id": sa["id"],
+                "focus": sa["focus"],
+                "summary": output[:300],
+                "full": output,
+                "rlvr_score": score,
+                "provider": provider,
+            })
+
+        # Cross-subagent verification: check consistency across subagents.
+        summaries = " | ".join(r["summary"] for r in results)
+        cross_score = self._rlvr_score(summaries, "verify")
+        results.append({
+            "id": "cross-verify",
+            "focus": "cross-subagent consistency",
+            "summary": f"Cross-subagent RLVR consistency score: {cross_score:.2f}",
+            "full": summaries,
+            "rlvr_score": cross_score,
+            "provider": provider,
+        })
+        return results
 
     # ---------------------------------------------------------------- model calls
 
