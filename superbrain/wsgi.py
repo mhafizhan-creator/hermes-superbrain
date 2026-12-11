@@ -768,7 +768,7 @@ class SuperbrainApp:
         if provider == "openai":
             choices = result.get("choices", [])
             if choices:
-                assistant_content = choices[0].get("message", {}).get("content", "")
+                assistant_content = choices[0].get("message", {}).get("content") or ""
         elif provider == "anthropic":
             content = result.get("content", [])
             if content:
@@ -776,7 +776,7 @@ class SuperbrainApp:
         elif provider in ("deepseek", "nvidia", "xai", "mistral", "generic"):
             choices = result.get("choices", [])
             if choices:
-                assistant_content = choices[0].get("message", {}).get("content", "")
+                assistant_content = choices[0].get("message", {}).get("content") or ""
         elif provider == "gemini":
             candidates = result.get("candidates", [])
             if candidates:
