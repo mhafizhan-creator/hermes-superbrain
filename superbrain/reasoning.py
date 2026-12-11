@@ -16,6 +16,20 @@ local models can follow frontier reasoning habits):
 
     scope -> evidence -> attack -> verify -> report
 
+Fable 5.2 patterns added:
+
+- **Always-on adaptive thinking**: thinking cannot be switched off; effort guides compute
+  depth. `none` still emits a report-only gate, but the model always reasons before
+  answering.
+- **Interleaved thinking + tool loops**: between gates (scope / evidence / verify), the
+  model may request tool calls. Tool results feed back as prior context into the next
+  thinking gate -- think, act, observe, reason again, adjust plan.
+- **Self-verification and error recovery**: the verify gate checks internal consistency
+  and can flag results for re-attack. Failed paths trigger another attack cycle instead
+  of proceeding to report.
+- **Summarized thinking output**: raw internal traces are summarized per gate for
+  observability without leaking raw chain-of-thought.
+
 The engine runs the local model (LM Studio, http://127.0.0.1:1234, qwen3.5-9b by default)
 with cloud fallback via CLOUD_API_KEY. When neither is reachable it falls back to a
 deterministic offline trace so the endpoint stays testable without a live model.
@@ -53,19 +67,24 @@ GATE_SYSTEM: dict[str, str] = {
     "scope": (
         "You are the SCOPE gate of a reasoning engine. Restate the problem in the user's "
         "own words, list constraints and unknowns, and state what a correct answer must "
-        "satisfy. Do not solve the problem yet. Output only the scoping analysis."
+        "satisfy. If external data or tool results are needed, name which tools to call. "
+        "Do not solve the problem yet. Output only the scoping analysis."
     ),
     "evidence": (
         "You are the EVIDENCE gate. List relevant facts, flag assumptions that are "
-        "unverified, and state what information is missing. Do not solve yet."
+        "unverified, and state what information is missing. If tool results are available, "
+        "incorporate them as evidence. Do not solve yet."
     ),
     "attack": (
         "You are the ATTACK gate. Challenge the scoping and evidence. Try alternative "
-        "approaches, find failure modes, and argue against the most obvious path."
+        "approaches, find failure modes, and argue against the most obvious path. "
+        "Consider whether any tool results might be misleading or incomplete."
     ),
     "verify": (
         "You are the VERIFY gate. Check every intermediate result for internal "
-        "consistency. Reject paths that do not hold up and name the approach that survives."
+        "consistency. Reject paths that do not hold up and name the approach that survives. "
+        "If results are contradictory or non-reproducible, flag them for re-attack: state "
+        "what is wrong and which approach to retry. Self-correct before passing to report."
     ),
     "report": (
         "You are the REPORT gate. Produce the final answer to the original problem, "
@@ -101,6 +120,8 @@ class ReasoningResult:
     model: str = ""
     provider: str = "local"
     signature: str = ""
+    tool_calls: list = field(default_factory=list)
+    tool_results: dict = field(default_factory=dict)
 
 
 def _tokens(text: str | None) -> int:
@@ -175,11 +196,13 @@ class ReasoningEngine:
         model: str | None = None,
         cloud_api_key: str | None = None,
         prev_signature: str = "",
+        tools: list[dict] | None = None,
     ) -> ReasoningResult:
         """Run reasoning with automatic backend detection.
 
         Detects which AI is available (local LM Studio preferred, then cloud via
         CLOUD_API_KEY, then offline trace) and runs on the best available backend.
+        Pass *tools* to enable interleaved think-tool-think loops.
         """
         detected = self.detect_backend()
         provider = detected["provider"]
@@ -192,6 +215,7 @@ class ReasoningEngine:
             cloud_api_key=cloud_api_key,
             provider=provider,
             prev_signature=prev_signature,
+            tools=tools,
         )
 
     # ------------------------------------------------------------------ public API
@@ -204,13 +228,15 @@ class ReasoningEngine:
         cloud_api_key: str | None = None,
         provider: str | None = None,
         prev_signature: str = "",
+        tools: list[dict] | None = None,
     ) -> ReasoningResult:
         """Run one Fable+Astra reasoning pass over *issue*.
 
         Returns thinking blocks (Fable style) plus a final answer (Astra style), with
         reasoning-effort-controlled depth and a chained signature for continuity.
         Set provider=\"auto\" to auto-detect which AI is available (local preferred,
-        then cloud, then offline).
+        then cloud, then offline). Pass *tools* to enable interleaved think-tool-think
+        loops between gates.
         """
         issue = (issue or "").strip()
         if not issue:
@@ -236,8 +262,66 @@ class ReasoningEngine:
         used_gates: list[str] = []
         provider = "offline"
         answer = ""
+        tool_calls: list[dict] = []
+        tool_results: dict[str, str] = {}
+        gate_index = 0
 
-        for gate in gates:
+        while gate_index < len(gates):
+            gate = gates[gate_index]
+
+            # --- Interleaved think-tool-think loop (Fable 5.2 pattern) ---
+            # Before scope/evidence/verify gates, if tools are available, let the model
+            # decide whether to call a tool. Tool results feed back as prior context.
+            if gate in ("scope", "evidence", "verify") and tools:
+                tool_prompt = (
+                    GATE_USER_TEMPLATE.replace("{issue}", issue)
+                    .replace("{prior}", prior or "(none -- first gate)")
+                    .replace("{gate}", gate)
+                )
+                tool_prompt += (
+                    "\n\nAvailable tools: "
+                    + json.dumps(tools)
+                    + "\nIf you need to call a tool, output exactly one line: "
+                    + 'TOOL_CALL: {"name": "<tool_name>", "args": {...}} '
+                    + "Otherwise output ONLY your gate analysis."
+                )
+                messages = [
+                    {"role": "system", "content": GATE_SYSTEM[gate]},
+                    {"role": "user", "content": tool_prompt},
+                ]
+                try:
+                    output, gate_provider = self._call_model(
+                        messages, model=model, cloud_api_key=cloud_api_key
+                    )
+                    provider = gate_provider
+                except Exception as exc:
+                    logger.warning(
+                        "model call failed for gate %s: %s; using offline trace", gate, exc
+                    )
+                    output = self._offline_gate(gate, issue, prior)
+                    provider = "offline"
+
+                # Check if the model requested a tool call
+                tool_request = self._extract_tool_call(output)
+                if tool_request:
+                    call_id = f"call_{len(tool_calls)}"
+                    tool_calls.append(
+                        {
+                            "id": call_id,
+                            "gate": gate,
+                            "name": tool_request["name"],
+                            "args": tool_request["args"],
+                        }
+                    )
+                    # Execute the tool (caller-provided or simulated)
+                    result = self._execute_tool(tool_request, tool_results)
+                    tool_results[call_id] = result
+                    # Feed tool result back as prior context for the same gate
+                    prior += f"\n[tool_result:{call_id}] {result}\n"
+                    # Re-run the gate with tool result incorporated
+                    continue
+
+            # --- Standard gate thinking ---
             prompt = (
                 GATE_USER_TEMPLATE.replace("{issue}", issue)
                 .replace("{prior}", prior or "(none -- first gate)")
@@ -248,10 +332,14 @@ class ReasoningEngine:
                 {"role": "user", "content": prompt},
             ]
             try:
-                output, gate_provider = self._call_model(messages, model=model, cloud_api_key=cloud_api_key)
+                output, gate_provider = self._call_model(
+                    messages, model=model, cloud_api_key=cloud_api_key
+                )
                 provider = gate_provider
             except Exception as exc:  # fail closed: offline deterministic trace
-                logger.warning("model call failed for gate %s: %s; using offline trace", gate, exc)
+                logger.warning(
+                    "model call failed for gate %s: %s; using offline trace", gate, exc
+                )
                 output = self._offline_gate(gate, issue, prior)
                 provider = "offline"
 
@@ -269,6 +357,20 @@ class ReasoningEngine:
             prior += f"\n[{gate}] {output}\n"
             signature = sig
             used_gates.append(gate)
+
+            # --- Self-verification and error recovery (Fable 5.2 pattern) ---
+            # If verify gate flags results for re-attack, insert another attack cycle
+            # instead of proceeding to report.
+            if gate == "verify" and self._needs_re_attack(output):
+                if "attack" in gates:
+                    # Insert an additional attack cycle after this verify
+                    attack_idx = gate_index + 1
+                    gates = gates[:attack_idx] + ("attack", "verify") + gates[attack_idx:]
+                    # Prevent infinite loops: cap total gates
+                    if len(gates) > 12:
+                        gates = gates[:12]
+
+            gate_index += 1
 
         # The report gate's output is the final answer (text block); everything before it
         # is thinking. If effort=none there is only report, which is still the answer.
@@ -288,6 +390,47 @@ class ReasoningEngine:
             model=actual_model,
             provider=provider,
             signature=signature,
+            tool_calls=tool_calls,
+            tool_results=tool_results,
+        )
+
+    def _extract_tool_call(self, output: str) -> dict | None:
+        """Extract a TOOL_CALL: {...} line from model output. Returns None if none found."""
+        for line in output.splitlines():
+            line = line.strip()
+            if line.startswith("TOOL_CALL:"):
+                payload = line[len("TOOL_CALL:") :].strip()
+                try:
+                    return json.loads(payload)
+                except json.JSONDecodeError:
+                    return None
+        return None
+
+    def _execute_tool(self, tool_request: dict, tool_results: dict[str, str]) -> str:
+        """Execute a tool call. Returns the tool result as a string.
+
+        This is a structural hook: real tools can be wired in by subclassing or
+        by passing a callable via the caller. For now it returns a deterministic
+        placeholder so the think-tool-think loop stays intact without external deps.
+        """
+        name = tool_request.get("name", "unknown")
+        args = tool_request.get("args", {})
+        return (
+            f"TOOL_RESULT:{name} executed with args={json.dumps(args)}. "
+            f"No external tool implementation registered; result is a placeholder. "
+            f"Wire a real tool by overriding _execute_tool or passing tool results via the caller."
+        )
+
+    def _needs_re_attack(self, verify_output: str) -> bool:
+        """Check if the verify gate output flags results for re-attack.
+
+        Fable 5.2 self-verification: if verify finds contradictions or
+        non-reproducible results, it triggers another attack cycle.
+        """
+        text = verify_output.lower()
+        return any(
+            flag in text
+            for flag in ("re-attack", "reattack", "flag for re-attack", "needs re-attack", "contradictory", "non-reproducible")
         )
 
     # ---------------------------------------------------------------- model calls

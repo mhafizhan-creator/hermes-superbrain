@@ -440,7 +440,9 @@ class SuperbrainApp:
         """POST /v1/reason — Fable + Astra mixture reasoning pass.
 
         Body: {"issue": "...", "effort": "none|low|medium|high|xhigh|max",
-               "model": "...", "cloud_api_key": "..."}
+               "model": "...", "cloud_api_key": "...",
+               "provider": "auto|local|nvidia|...",
+               "tools": [{"name": "...", "description": "...", "parameters": {...}}, ...]}
         Returns thinking blocks + final answer, effort-controlled.
         Auth: Bearer access token required (same as /v1/decompose).
         """
@@ -458,6 +460,7 @@ class SuperbrainApp:
         model = body.get("model") or _os.getenv("HERMES_SUPERBRAIN_MODEL") or None
         cloud_api_key = body.get("cloud_api_key") or _os.getenv("CLOUD_API_KEY", "")
         provider = body.get("provider") or "auto"
+        tools = body.get("tools") or None
         if provider != "local" and provider != "auto" and not model:
             model = {
                 "nvidia": "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -472,7 +475,14 @@ class SuperbrainApp:
             }.get(provider, "gpt-4o-mini")
 
         try:
-            result = self.reasoning.reason(issue, effort=effort, model=model, cloud_api_key=cloud_api_key, provider=provider)
+            result = self.reasoning.reason(
+                issue,
+                effort=effort,
+                model=model,
+                cloud_api_key=cloud_api_key,
+                provider=provider,
+                tools=tools,
+            )
         except Exception as exc:  # fail closed
             logger.error("reasoning engine failed", extra={"request_id": rid, "error": str(exc)})
             return "500 Internal Server Error", _json.dumps({"error": "reasoning_error", "message": str(exc)}).encode("utf-8")
@@ -488,6 +498,8 @@ class SuperbrainApp:
             "model": result.model,
             "provider": result.provider,
             "signature": result.signature,
+            "tool_calls": result.tool_calls,
+            "tool_results": result.tool_results,
         }).encode("utf-8")
 
     def _handle_backend(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
