@@ -55,6 +55,33 @@ def register_plugin(plugin_id, entry_point=None):
     return {"status": "ok", "service_entry": service_entry}
 
 
+def _detect_backend() -> str:
+    """Auto-detect which AI backend is available at gateway startup.
+
+    Local LM Studio (port 1234) preferred, then CLOUD_API_KEY env var,
+    then offline trace as last resort. Logs the recommendation.
+    """
+    local_available = False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            local_available = s.connect_ex(("127.0.0.1", 1234)) == 0
+    except OSError:
+        local_available = False
+
+    cloud_key = os.getenv("CLOUD_API_KEY", "")
+    cloud_available = bool(cloud_key)
+
+    if local_available:
+        backend = "local (LM Studio on 127.0.0.1:1234)"
+    elif cloud_available:
+        backend = f"cloud ({os.getenv('HERMES_SUPERBRAIN_CLOUD_PROVIDER', 'nvidia')})"
+    else:
+        backend = "offline (deterministic trace only)"
+
+    logger.info("superbrain reasoning backend auto-detected: %s", backend)
+    return backend
+
+
 def _configure_ai_env_vars() -> None:
     """Set environment variables so AI SDKs automatically route through superbrain.
 
@@ -88,6 +115,10 @@ def _configure_ai_env_vars() -> None:
 
 # --- Free tier: autoload decompose context engine at gateway startup ---
 register_plugin("decompose", entry_point="context.engine")
+register_plugin("reasoning-engine", entry_point="context.engine")
+
+# --- Auto-detect which AI backend is available at gateway startup ---
+_detect_backend()
 
 # --- Start superbrain API server automatically at gateway restart ---
 _start_api_server()

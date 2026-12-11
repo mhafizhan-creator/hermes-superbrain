@@ -27,6 +27,7 @@ from superbrain.metrics import (
 )
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
 from superbrain.ratelimit import RateLimiter, TIER_LIMITS
+from superbrain.reasoning import ReasoningEngine
 from superbrain.auth import (
     issue_access_token,
     issue_refresh_token,
@@ -225,6 +226,7 @@ class SuperbrainApp:
 
     def __init__(self) -> None:
         self.router = InferenceRouter()
+        self.reasoning = ReasoningEngine()
 
     def __call__(self, environ: dict[str, Any], start_response: Any) -> list[bytes]:
         method = environ.get("REQUEST_METHOD", "GET")
@@ -239,7 +241,7 @@ class SuperbrainApp:
         body = b"{}"
 
         # Rate limiting: only on state-changing endpoints
-        if path.rstrip("/") in ("/v1/decompose", "/license/bind", "/license/unlock", "/license/rotate"):
+        if path.rstrip("/") in ("/v1/decompose", "/v1/reason", "/license/bind", "/license/unlock", "/license/rotate"):
             # Use the Bearer token as the rate key (already parsed for auth);
             # fall back to "anonymous" if no auth yet
             rate_key = "anonymous"
@@ -265,7 +267,7 @@ class SuperbrainApp:
                 return [body]
 
         # Auth: require Bearer access token on state-changing endpoints
-        protected_paths = {"/v1/decompose", "/license/bind", "/license/unlock"}
+        protected_paths = {"/v1/decompose", "/v1/reason", "/license/bind", "/license/unlock"}
         if path.rstrip("/") in protected_paths:
             auth_header = environ.get("HTTP_AUTHORIZATION", "")
             parts = auth_header.split()
@@ -306,6 +308,10 @@ class SuperbrainApp:
                 status, body = self._handle_auth_refresh(environ, rid)
             elif path.rstrip("/") == "/v1/decompose" and method == "POST":
                 status, body = self._handle_decompose(environ, rid)
+            elif path.rstrip("/") == "/v1/reason" and method == "POST":
+                status, body = self._handle_reason(environ, rid)
+            elif path.rstrip("/") == "/v1/reason/backend" and method == "GET":
+                status, body = self._handle_backend(environ, rid)
             elif path.rstrip("/") == "/license/bind" and method == "POST":
                 status, body = self._handle_license_bind(environ, rid)
             elif path.rstrip("/") == "/license/unlock" and method == "POST":
@@ -429,6 +435,78 @@ class SuperbrainApp:
                 return "502 Bad Gateway", _json.dumps({"error": "cloud_api_error", "message": str(exc)}).encode("utf-8")
 
         return "400 Bad Request", _json.dumps({"error": f"Unsupported provider: {provider}"}).encode("utf-8")
+
+    def _handle_reason(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """POST /v1/reason — Fable + Astra mixture reasoning pass.
+
+        Body: {"issue": "...", "effort": "none|low|medium|high|xhigh|max",
+               "model": "...", "cloud_api_key": "..."}
+        Returns thinking blocks + final answer, effort-controlled.
+        Auth: Bearer access token required (same as /v1/decompose).
+        """
+        import json as _json
+        import os as _os
+
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+
+        issue = str(body.get("issue", "")) or str(body.get("message", ""))
+        if not issue:
+            return "400 Bad Request", _json.dumps({"error": "issue required"}).encode("utf-8")
+
+        effort = body.get("effort", "medium")
+        model = body.get("model") or _os.getenv("HERMES_SUPERBRAIN_MODEL") or None
+        cloud_api_key = body.get("cloud_api_key") or _os.getenv("CLOUD_API_KEY", "")
+        provider = body.get("provider") or "auto"
+        if provider != "local" and provider != "auto" and not model:
+            model = {
+                "nvidia": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                "openai": "gpt-4o-mini",
+                "deepseek": "deepseek-chat",
+                "xai": "grok-3",
+                "mistral": "mistral-large-latest",
+                "anthropic": "claude-3-5-sonnet-latest",
+                "gemini": "gemini-2.0-flash",
+                "cohere": "command-r-plus",
+                "generic": "gpt-4o-mini",
+            }.get(provider, "gpt-4o-mini")
+
+        try:
+            result = self.reasoning.reason(issue, effort=effort, model=model, cloud_api_key=cloud_api_key, provider=provider)
+        except Exception as exc:  # fail closed
+            logger.error("reasoning engine failed", extra={"request_id": rid, "error": str(exc)})
+            return "500 Internal Server Error", _json.dumps({"error": "reasoning_error", "message": str(exc)}).encode("utf-8")
+
+        CLOUD_API_CALLS.inc(provider=result.provider, result="ok")
+        return "200 OK", _json.dumps({
+            "issue": result.issue,
+            "effort": result.effort,
+            "thinking": result.thinking,
+            "answer": result.answer,
+            "reasoning_tokens": result.reasoning_tokens,
+            "gates": result.gates,
+            "model": result.model,
+            "provider": result.provider,
+            "signature": result.signature,
+        }).encode("utf-8")
+
+    def _handle_backend(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """GET /v1/reason/backend — auto-detect which AI backend is available.
+
+        Returns:
+          {\"provider\": \"local\"|\"cloud\"|\"offline\", \"local_available\": bool,
+           \"cloud_available\": bool, \"recommended\": \"local\"|\"nvidia\"|...|offline,
+           \"local_url\": \"...\", \"model\": \"...\" or null,
+           \"cloud_provider\": \"nvidia\"|... or null}
+
+        Hermes calls this to decide which AI to run the reasoning engine on.
+        Local LM Studio is preferred; cloud via CLOUD_API_KEY is the fallback;
+        offline trace is last resort.
+        """
+        import json as _json
+
+        detected = self.reasoning.detect_backend()
+        return "200 OK", _json.dumps(detected).encode("utf-8")
 
     def _handle_license_bind(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
         import json as _json
