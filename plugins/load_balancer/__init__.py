@@ -5,6 +5,7 @@ Architecture:
 - Both models fire in PARALLEL (wall-clock = max(local, cloud), not sum)
 - Results combined via vote/concatenate/pick_best/weighted strategies
 - Circuit breaker + retry + health checks preserved from v1
+- Metrics pushed to metrics server for real-time dashboard
 """
 
 import os
@@ -26,6 +27,9 @@ class LoadBalancerEngine(ContextEngine):
     LOCAL_ENDPOINT = "http://127.0.0.1:1234/v1/chat/completions"
     LOCAL_MODEL = "qwen3.5-9b-the-defiant-fable-uncensored-heretic-neo-imatrix-max-mtp"
     SUPERBRAIN_ENDPOINT = "http://127.0.0.1:8765/v1/chat/completions"
+
+    # Metrics server for real-time dashboard
+    METRICS_SERVER = "http://127.0.0.1:8766"
 
     # Cloud model mappings: (model, provider) - all NVIDIA since we have NVIDIA API key
     CLOUD_MODELS = {
@@ -52,6 +56,10 @@ class LoadBalancerEngine(ContextEngine):
     # Retry settings
     MAX_RETRIES = 2
     RETRY_BACKOFF = 2
+
+    # Metrics push interval (seconds)
+    METRICS_PUSH_INTERVAL = 2.0  # Push every 2 seconds
+    _last_metrics_push: float = 0.0
 
     # Classification keyword weights
     CLASSIFICATION_KEYWORDS = {
@@ -597,6 +605,43 @@ class LoadBalancerEngine(ContextEngine):
 
         return None
 
+    def _push_metrics(self) -> None:
+        """Push current stats to metrics server for real-time dashboard."""
+        now = time.monotonic()
+        if now - self._last_metrics_push < self.METRICS_PUSH_INTERVAL:
+            return
+        try:
+            # Calculate local and cloud stats
+            local = self._stats.get("local", {"calls": 0, "failures": 0, "total_latency": 0.0, "total_tokens": 0, "total_cost": 0.0})
+            cloud = self._stats.get("cloud", {"calls": 0, "failures": 0, "total_latency": 0.0, "total_tokens": 0, "total_cost": 0.0})
+            
+            # Calculate average latencies
+            local_avg_latency = local["total_latency"] / local["calls"] if local["calls"] else 0
+            cloud_avg_latency = cloud["total_latency"] / cloud["calls"] if cloud["calls"] else 0
+            
+            # Estimate RPS from calls in last few seconds (approximate)
+            local_rps = local["calls"] / max(1, time.monotonic() - self._stats.get("_start_time", time.monotonic()))
+            cloud_rps = cloud["calls"] / max(1, time.monotonic() - self._stats.get("_start_time", time.monotonic()))
+            
+            payload = {
+                "local_calls": local["calls"],
+                "local_failures": local["failures"],
+                "local_latency_ms": round(local_avg_latency * 1000, 2),
+                "local_tokens": local["total_tokens"],
+                "local_cost_usd": local["total_cost"],
+                "cloud_calls": cloud["calls"],
+                "cloud_failures": cloud["failures"],
+                "cloud_latency_ms": round(cloud_avg_latency * 1000, 2),
+                "cloud_tokens": cloud["total_tokens"],
+                "cloud_cost_usd": cloud["total_cost"],
+                "circuit_breaker_failures": self._cb_failures,
+                "circuit_breaker_open": self._circuit_open(),
+            }
+            requests.post(f"{self.METRICS_SERVER}/metrics/push", json=payload, timeout=1)
+            self._last_metrics_push = time.monotonic()
+        except Exception:
+            pass  # Silently fail - metrics are optional
+
     def _record_stats(self, route: str, latency: float, tokens: int,
                       success: bool, cost: float = 0.0) -> None:
         if route not in self._stats:
@@ -609,6 +654,11 @@ class LoadBalancerEngine(ContextEngine):
         s["total_latency"] += latency
         s["total_tokens"] += tokens
         s["total_cost"] += cost
+        # Initialize start time if not set
+        if "_start_time" not in self._stats:
+            self._stats["_start_time"] = time.monotonic()
+        # Push metrics periodically
+        self._push_metrics()
 
     def _is_healthy(self, route: str) -> bool:
         now = time.monotonic()
