@@ -1,0 +1,10 @@
+# Top-level file ownership overrides are now supported in GitHub Codespaces, but for standard repos this is the format:
+
+# Owner of everything (root)
+@**/*!
+
+# Specific contributors for review
+/mhafizhan-creator @mhafizhan-creator
+
+# Core team / collaborators
+/core-team/ @core-team
