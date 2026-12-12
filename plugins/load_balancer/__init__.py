@@ -198,43 +198,91 @@ class LoadBalancerEngine(ContextEngine):
             temperature = args.get("temperature", 0.3)
             max_tokens = args.get("max_tokens", 4096)
 
-            # Parse split ratio
             cloud_pct, local_pct = self._parse_split(split)
 
             # Auto-detect task type
             if task_type == "auto":
                 task_type = self._classify_task(prompt)
 
-            # Vision always requires cloud
+            # Decide route(s): 'local', 'cloud', or 'both'
+            route = self._select_route(task_type, cloud_pct, local_pct,
+                                       require_consensus=args.get("require_consensus", False))
+
+            # Vision always cloud (local is text-only)
             if task_type == "vision":
                 if not self._circuit_open() and self._is_healthy("cloud"):
-                    return self._call_cloud(prompt, self.CLOUD_MODELS["vision"], temperature, max_tokens)
-                # Fallback to local if cloud down
+                    return self._call_cloud(prompt, self.CLOUD_MODELS["vision"],
+                                            temperature, max_tokens)
                 return self._call_local(prompt, temperature, max_tokens)
 
-            # Execute in parallel or sequential
-            if parallel:
-                return self._execute_parallel(prompt, task_type, cloud_pct, local_pct,
-                                              combine_strategy, temperature, max_tokens)
-            else:
-                return self._execute_sequential(prompt, task_type, cloud_pct, local_pct,
-                                                combine_strategy, temperature, max_tokens)
+            # Execute based on route decision
+            if route == "cloud":
+                if self._circuit_open() or not self._is_healthy("cloud"):
+                    # Cloud unavailable -> fall back to local
+                    return self._call_local(prompt, temperature, max_tokens)
+                cloud_model = self._get_cloud_model_for_task(task_type)
+                return self._call_cloud(prompt, cloud_model, temperature, max_tokens)
+
+            elif route == "local":
+                return self._call_local(prompt, temperature, max_tokens)
+
+            else:  # route == "both" (consensus)
+                start = time.monotonic()
+                results = {}
+                future_to_route = {}
+                cloud_healthy = self._is_healthy("cloud") and not self._circuit_open()
+                local_healthy = self._is_healthy("local")
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    if cloud_healthy:
+                        cloud_model = self._get_cloud_model_for_task(task_type)
+                        future = executor.submit(self._call_cloud, prompt, cloud_model,
+                                                 temperature, max_tokens)
+                        future_to_route[future] = "cloud"
+                    if local_healthy:
+                        future = executor.submit(self._call_local, prompt, temperature,
+                                                 max_tokens)
+                        future_to_route[future] = "local"
+                for future in as_completed(future_to_route):
+                    route_name = future_to_route[future]
+                    try:
+                        results[route_name] = json.loads(future.result())
+                    except Exception:
+                        results[route_name] = {"error": "parallel execution failed",
+                                               "source": route_name}
+                combined = self._combine_results(results, combine_strategy, cloud_pct, local_pct)
+                combined["execution_mode"] = "parallel"
+                combined["wall_clock_ms"] = round((time.monotonic() - start) * 1000, 2)
+                combined["split"] = f"cloud_{cloud_pct}_local_{local_pct}"
+                self._record_stats("combined", time.monotonic() - start, 0, True)
+                return json.dumps(combined)
 
         except Exception as e:
             return json.dumps({"error": f"Routing failed: {str(e)}"})
 
     # ===== Split parsing =====
 
-    def _parse_split(self, split: str) -> Tuple[int, int]:
-        """Return (cloud_percent, local_percent)."""
-        mapping = {
-            "cloud_65_local_35": (65, 35),
-            "cloud_50_local_50": (50, 50),
-            "cloud_80_local_20": (80, 20),
-            "local_only": (0, 100),
-            "cloud_only": (100, 0),
-        }
-        return mapping.get(split, (65, 35))
+    def _select_route(self, task_type: str, cloud_pct: int, local_pct: int,
+                      require_consensus: bool) -> str:
+        """Decide which route(s) to call based on split ratio.
+
+        Returns 'local', 'cloud', or 'both'.
+        """
+        # Vision is text-only on local -> always cloud
+        if task_type == "vision":
+            return "cloud" if cloud_pct > 0 else "local"
+
+        # Consensus always runs both
+        if require_consensus:
+            return "both"
+
+        # Probabilistic split
+        r = random.random() * 100
+        if r < cloud_pct:
+            return "cloud"
+        elif r < cloud_pct + local_pct:
+            return "local"
+        # Fallback: cloud if available, else local
+        return "cloud" if cloud_pct > 0 else "local"
 
     # ===== Classification =====
 
