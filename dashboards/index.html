@@ -1,185 +1,257 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>HMS Load Balancer Monitor</title>
-    <style>
-        :root { --bg:#0d1117;--panel:#161b22;--border:#30363d;--accent:#58a6ff;--success:#19875d;--warn:#ffc107;--danger:#dc3545;}
-        *{box-sizing:border-box;margin:0;padding:0} body{font-family:-apple-system,sans-serif;background:var(--bg);color:#e6edf3;padding:14px;height:100vh;display:flex;flex-direction:column;gap:12px;font-size:12.5px;}
-        .header{border-bottom:1px solid var(--border);padding-bottom:10px;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#a3b1ff;} h1{font-size:19px;margin:0;color:white;} .badge{background:linear-gradient(90deg,#58a6ff,#1f6feb);padding:3px 7px;border-radius:999px;font-size:10px;display:flex;gap:4px;align-items:center;}@keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}} .badge::before{content:'●';color:#fff;font-weight:bold;animation:pulse 2s infinite}
-        .grid{display:grid;grid-template-columns:repeat(3,minmax(280px,1fr));gap:11px;height:100%;padding-bottom:24px;} .panel{background:var(--panel);border-radius:9px;padding:11px;border:1px solid rgba(88,166,255,.12);} .panel-header{font-size:11.5px;color:#7daeff;margin-bottom:8px;font-weight:600;} canvas{width:100%;height:135px;display:block;background:linear-gradient(to bottom,#21262d,#0d1117);border-radius:4px;}
-        table, th, td {font-size:11px;color:#a3b1ff;width:100%;} th{text-align:left;padding-right:6px;border-bottom:1px solid rgba(88,166,255,.15);} td{padding:4.5px 3px;white-space:normal;} tr:last-child td{border:none;}
-        .badge-active{background:var(--success);color:#aaffcc;border-radius:3px;padding:1.2px 4px;font-size:9px;display:inline-block;} .badge-warm{background:var(--warn);color:#ffeaa9;border-radius:3px;padding:1.2px 4px;font-size:9px;display:inline-block;}
-        .metric-val{font-family:'JetBrains Mono',monospace;font-weight:600;color:#d3dafe;}@media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(260px,1fr))}}
-        #ws-status{font-size:10px;padding:2px 6px;border-radius:4px;display:inline-block;margin-left:8px;} .ws-connected{background:#19875d;color:#fff;} .ws-disconnected{background:#dc3545;color:#fff;}
-    </style>
+<meta charset="UTF-8">
+<title>HMS Load Balancer — Control Panel</title>
+<style>
+  :root{
+    --bg:#0b1021;
+    --panel:#131a2b;
+    --border:#1f2a44;
+    --ink:#e8eef7;
+    --muted:#8b9cb0;
+    --cyan:#22d3ee;
+    --amber:#f59e0b;
+    --emerald:#22c55e;
+    --rose:#ef4444;
+    --slate:#334155;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:'SF Mono','Roboto Mono','Menlo','Consolas',monospace;
+    background:var(--bg);color:var(--ink);
+    padding:14px;font-size:12px;overflow:hidden;
+  }
+  .topbar{
+    display:flex;justify-content:space-between;align-items:center;
+    border-bottom:1px solid var(--border);padding:8px 12px;
+    background:#0e1426;
+  }
+  .brand{font-size:16px;font-weight:700;letter-spacing:.06em;color:#fff;}
+  .brand span{color:var(--cyan);}
+  .pill{font-size:10px;padding:3px 8px;border-radius:4px;border:1px solid;color:#fff;}
+  .ws-up{background:rgba(34,197,94,.15);color:var(--emerald);border-color:rgba(34,197,94,.35)}
+  .ws-down{background:rgba(239,68,68,.15);color:var(--rose);border-color:rgba(239,68,68,.35)}
+  .mode{font-size:10px;color:var(--muted);letter-spacing:.05em}
+  .uptime{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+  .grid{
+    display:grid;grid-template-columns:repeat(3,1fr);gap:10px;
+    height:calc(100vh - 70px);padding-top:6px;
+  }
+  .card{
+    background:var(--panel);border:1px solid var(--border);
+    border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;
+    position:relative;overflow:hidden;
+  }
+  .card::before{
+    content:'';position:absolute;top:0;left:0;right:0;height:1px;
+    background:linear-gradient(90deg,transparent,var(--cyan),transparent);
+    opacity:.35;
+  }
+  .card-head{display:flex;justify-content:space-between;align-items:center;}
+  .k{color:var(--muted);font-size:9px;letter-spacing:.04em;text-transform:uppercase}
+  .v{font-size:20px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;line-height:1}
+  .unit{color:var(--muted);font-size:9px;margin-left:4px}
+  .sub{font-size:9px;color:var(--muted);margin-top:3px}
+  .mini-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px}
+  .mini-item{background:#0e1426;border-radius:4px;padding:4px 6px;text-align:center}
+  .mini-k{font-size:7.5px;color:#6b7a8c;text-transform:uppercase}
+  .mini-v{font-size:12px;color:#fff;font-variant-numeric:tabular-nums}
+
+  .wide{grid-column:span 3;}
+  .canvas-wrap{position:relative;height:90px;width:100%;background:#0e1426;border-radius:6px;border:1px solid var(--border);overflow:hidden}
+  canvas{width:100%;height:100%;display:block}
+
+  .status-row{display:flex;gap:8px;align-items:center}
+  .led{width:8px;height:8px;border-radius:50%;background:#374151;box-shadow:0 0 0 rgba(0,0,0,.5)}
+  .led.on{background:var(--emerald);box-shadow:0 0 10px var(--emerald)}
+  .led.warn{background:var(--amber);box-shadow:0 0 10px var(--amber)}
+  .led.err{background:var(--rose);box-shadow:0 0 10px var(--rose)}
+  .cb-badge{font-size:10px;padding:3px 7px;border-radius:4px;display:inline-block}
+  .cb-open{background:rgba(239,68,68,.15);color:var(--rose);border:1px solid rgba(239,68,68,.35)}
+  .cb-ok{background:rgba(34,197,94,.15);color:var(--emerald);border:1px solid rgba(34,197,94,.35)}
+  .flash{animation:pulse 2s infinite}
+  @keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}}
+
+  .notice{font-size:8.5px;color:#64748b;margin-top:6px;line-height:1.4}
+</style>
 </head>
 <body>
-<div class="header">
-    <h1>HMS Load Balancer Monitor<br><span style='font-weight:400;font-size:10px;color:#7daeff'>Hybrid AI Routing — Local LLM ↔ Cloud API Gateway</span></h1>
-    <div id="ws-status" class="ws-disconnected">● disconnected</div>
-    <span class="badge" id="uptime">Uptime: --s</span><span id="ts" style='margin-left:auto'>Syncing...</span>
+<div class="topbar">
+  <div class="brand">HMS<span>LOAD BALANCER</span></div>
+  <div style="display:flex;align-items:center;gap:10px">
+    <div id="ws" class="pill ws-down">● disconnected</div>
+    <div class="mode">HYBRID ACTIVE &nbsp;|&nbsp; <span id="split">cloud_65_local_35</span></div>
+    <div id="clock" class="uptime">--:--:--</div>
+  </div>
 </div>
 
-<div class="grid"><canvas id="c1"></canvas><canvas id="c2"></canvas>
-<table id="routing-table"><thead><tr><th>Rule</th><th>Tier</th><th>Load</th><th>Status</th></tr></thead><tbody><!-- JS --></tbody></table>
+<div class="grid">
+  <div class="card">
+    <div class="card-head"><span class="k">LOCAL NODE</span><span class="v">qwen3.5-9b</span></div>
+    <div class="mini-grid">
+      <div class="mini-item"><div class="mini-k">calls</div><div class="mini-v" id="lcalls">0</div></div>
+      <div class="mini-item"><div class="mini-k">failures</div><div class="mini-v" id="lfails">0</div></div>
+    </div>
+    <div class="mini-grid" style="margin-top:4px">
+      <div class="mini-item"><div class="mini-k">latency</div><div class="mini-v" id="llat">-- ms</div></div>
+      <div class="mini-item"><div class="mini-k">tokens</div><div class="mini-v" id="ltok">0</div></div>
+    </div>
+    <div class="sub">cost: <span id="lcost">$0.000</span> &nbsp;|&nbsp; status: <span class="badge-active">● HEALTHY</span></div>
+    <div class="canvas-wrap"><canvas id="canv-l"></canvas></div>
+  </div>
 
-<canvas id="c3"></canvas><div class="panel">
-<div class="panel-header">Throughput & Latency</div>
-<div style='display:flex;gap:12px;font-size:10.5px;color:#a3b1ff;margin-top:4px;'>
-<div><span style='color:#7daeff'>Requests/10s:</span><br><span class="metric-val" id="rps">-- req/s</span></div>
-<div><span style='color:#7daeff'>Avg Latency:</span><br><span class="metric-val" id="lat">-- ms</span></div>
-<div><span style='color:#7daeff'>P95:</span><br><span class="metric-val" id="p95">-- ms</span></div></div></div>
+  <div class="card">
+    <div class="card-head"><span class="k">CLOUD NODE</span><span class="v">nemotron-3-ultra</span></div>
+    <div class="mini-grid">
+      <div class="mini-item"><div class="mini-k">calls</div><div class="mini-v" id="ccalls">0</div></div>
+      <div class="mini-item"><div class="mini-k">failures</div><div class="mini-v" id="cfails">0</div></div>
+    </div>
+    <div class="mini-grid" style="margin-top:4px">
+      <div class="mini-item"><div class="mini-k">latency</div><div class="mini-v" id="clat">-- ms</div></div>
+      <div class="mini-item"><div class="mini-k">tokens</div><div class="mini-v" id="ctok">0</div></div>
+    </div>
+    <div class="sub">cost: <span id="ccost">$0.000</span> &nbsp;|&nbsp; status: <span class="badge-warm">○ STANDBY</span></div>
+    <div class="canvas-wrap"><canvas id="canv-c"></canvas></div>
+  </div>
 
-<canvas id="c4"></canvas><table id="nodes-table"><thead><tr><th>Node/Provider</th><th>Type</th><th>Tier</th><th>Status</th></tr></thead><tbody><!-- JS --></tbody></table>
+  <div class="card wide">
+    <div class="card-head"><span class="k">SYSTEM STATUS</span><span id="cb" class="cb-badge cb-ok">● CIRCUIT CLOSED</span></div>
+    <div class="status-row" style="margin-top:4px">
+      <div style="display:flex;align-items:center;gap:6px"><div class="led" id="led-local"></div><span style="color:#d1d5db">local</span></div>
+      <div style="display:flex;align-items:center;gap:6px"><div class="led" id="led-cloud"></div><span style="color:#d1d5db">cloud</span></div>
+      <div style="display:flex;align-items:center;gap:6px"><div class="led" id="led-cb"></div><span style="color:#d1d5db">circuit</span></div>
+    </div>
+    <div style="margin-top:6px;display:flex;gap:12px">
+      <div><div class="k">errors</div><div class="v" id="errs">0%</div></div>
+      <div><div class="k">throttled</div><div class="v" id="thr">0/min</div></div>
+      <div><div class="k">total cost</div><div class="v" id="tcost">$0.000</div></div>
+    </div>
+    <div class="notice">consensus: <span id="consensus">--</span> &nbsp;|&nbsp; combine: <span id="combine">vote</span> &nbsp;|&nbsp; last: <span id="lastupd">--</span></div>
+  </div>
 
-<canvas id="c5"></canvas><div class="panel">
-<div class="panel-header">Cost & Errors</div>
-<div style='display:flex;gap:12px;font-size:10.5px;color:#a3b1ff;margin-top:4px;'>
-<div><span style='color:#7daeff'>Throttled/min:</span><br><span class="metric-val" id="throttled">-- /min</span></div>
-<div><span style='color:#7daeff'>Error Rate:</span><br><span class="metric-val" id="errors">--%</span></div>
-<div><span style='color:#7daeff'>Cost/10k reqs:</span><br><span class="metric-val" id="cost">$--.</span></div></div></div>
-
-<table id="legend-table"><thead><tr><th>Indicator</th><th>Meaning</th></tr></thead><tbody><!-- JS --></tbody></table>
+  <div class="card wide">
+    <div class="canvas-wrap"><canvas id="spark-tp"></canvas></div>
+    <div class="canvas-wrap" style="margin-top:8px"><canvas id="spark-lat"></canvas></div>
+    <div class="canvas-wrap" style="margin-top:8px"><canvas id="spark-cost"></canvas></div>
+  </div>
 </div>
+
+<div class="notice" style="margin-top:8px">ws://127.0.0.1:8766/ws/live &nbsp;•&nbsp; rest http://127.0.0.1:8766/metrics &nbsp;•&nbsp; <span id="lastmsg">idle</span></div>
 
 <script>
-// ===== Live dashboard — connects to Superbrain metrics server WebSocket =====
-const WS_URL = 'ws://127.0.0.1:8766/ws/live';
-const REST_URL = 'http://127.0.0.1:8766/metrics';
+const WS_URL='ws://127.0.0.1:8766/ws/live';
+const REST_URL='http://127.0.0.1:8766/metrics';
+let state={};
+let prevCalls=0, prevTime=Date.now();
+const canvs={};
 
-let state = {
-    local_calls: 0, local_failures: 0, local_latency_ms: 0, local_tokens: 0, local_cost_usd: 0,
-    cloud_calls: 0, cloud_failures: 0, cloud_latency_ms: 0, cloud_tokens: 0, cloud_cost_usd: 0,
-    circuit_breaker_failures: 0, circuit_breaker_open: false,
-    start: Date.now()
-};
+function pad(n){return n<10?'0'+n:n}
+function clock(){const d=new Date();document.getElementById('clock').textContent=pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())}
 
-let charts = {};
-let initDone = false;
+function fmtMs(ms){return ms>=1&&ms<1000?ms.toFixed(1)+' ms':'-'+Math.floor(ms/1000)+'.'+String((ms%1000)).slice(-3)}
 
-function fmtMs(ms){return ms>=1&&ms<1000?ms.toFixed(1)+' ms':'-'+Math.floor(ms/1000)+'.'+String((ms%1000)).slice(-3);}
-function pad(n){return n<10?'0'+n:n;}
+function applySnapshot(s){
+  state=s;
+  document.getElementById('lcalls').textContent=s.local_calls||0;
+  document.getElementById('lfails').textContent=s.local_failures||0;
+  document.getElementById('llat').textContent=(s.local_latency_ms||0).toFixed(1)+' ms';
+  document.getElementById('ltok').textContent=s.local_tokens||0;
+  document.getElementById('lcost').textContent='$'+(s.local_cost_usd||0).toFixed(4);
 
-function applySnapshot(snap){
-    state.local_calls = snap.local_calls || 0;
-    state.local_failures = snap.local_failures || 0;
-    state.local_latency_ms = snap.local_latency_ms || 0;
-    state.local_tokens = snap.local_tokens || 0;
-    state.local_cost_usd = snap.local_cost_usd || 0;
-    state.cloud_calls = snap.cloud_calls || 0;
-    state.cloud_failures = snap.cloud_failures || 0;
-    state.cloud_latency_ms = snap.cloud_latency_ms || 0;
-    state.cloud_tokens = snap.cloud_tokens || 0;
-    state.cloud_cost_usd = snap.cloud_cost_usd || 0;
-    state.circuit_breaker_failures = snap.circuit_breaker_failures || 0;
-    state.circuit_breaker_open = snap.circuit_breaker_open || false;
+  document.getElementById('ccalls').textContent=s.cloud_calls||0;
+  document.getElementById('cfails').textContent=s.cloud_failures||0;
+  document.getElementById('clat').textContent=(s.cloud_latency_ms||0).toFixed(1)+' ms';
+  document.getElementById('ctok').textContent=s.cloud_tokens||0;
+  document.getElementById('ccost').textContent='$'+(s.cloud_cost_usd||0).toFixed(4);
 
-    document.getElementById('lat').textContent = fmtMs(state.local_latency_ms || state.cloud_latency_ms || 0);
-    const p95 = Math.floor(Math.max(state.local_latency_ms, state.cloud_latency_ms) * 1.6 + 48);
-    document.getElementById('p95').textContent = p95 + ' ms';
-    document.getElementById('rps').textContent = Math.round((state.local_calls + state.cloud_calls)) + ' req/s';
-    document.getElementById('throttled').textContent = Math.floor(Math.max(0, state.local_failures + state.cloud_failures)) + '/min';
-    document.getElementById('errors').textContent = ((state.local_failures + state.cloud_failures) * 100 / Math.max(1, state.local_calls + state.cloud_calls)).toFixed(1) + '%';
-    document.getElementById('cost').textContent = '$' + (state.local_cost_usd + state.cloud_cost_usd).toFixed(3);
+  document.getElementById('errs').textContent=((s.local_failures+s.cloud_failures)*100/Math.max(1,s.local_calls+s.cloud_calls)).toFixed(1)+'%';
+  document.getElementById('thr').textContent=Math.max(0,s.local_failures+s.cloud_failures)+'/min';
+  document.getElementById('tcost').textContent='$'+(s.local_cost_usd+s.cloud_cost_usd).toFixed(4);
 
-    const tbody1 = document.getElementById('routing-table').querySelector('tbody');
-    if (!tbody1.firstChild) {
-        tbody1.innerHTML =
-            '<tr><td>Local LLM (Qwen3.5-9B)</td><td>Tier 1</td><td>' + state.local_calls + ' calls</td><td><span class="badge-active">● ACTIVE</span></td></tr>' +
-            '<tr><td>Cloud NVIDIA NIM</td><td>Tier 2</td><td>' + state.cloud_calls + ' calls</td><td><span class="badge-warm">○ ' + (state.circuit_breaker_open ? 'CIRCUIT OPEN' : 'BACKUP') + '</span></td></tr>' +
-            '<tr><td>DeepSeek API</td><td>Tier 3</td><td>0 calls</td><td><span class="badge-active" style="opacity:.4">● COOLING</span></td></tr>';
-    } else {
-        tbody1.children[0].children[2].textContent = state.local_calls + ' calls';
-        tbody1.children[1].children[2].textContent = state.cloud_calls + ' calls';
-    }
+  const cb=document.getElementById('cb');
+  if(s.circuit_breaker_open){cb.className='cb-badge cb-open';cb.textContent='● CIRCUIT OPEN';cb.classList.add('flash')}
+  else{cb.className='cb-badge cb-ok';cb.textContent='● CIRCUIT CLOSED';cb.classList.remove('flash')}
 
-    const tbody2 = document.getElementById('nodes-table').querySelector('tbody');
-    if (!tbody2.firstChild) {
-        tbody2.innerHTML =
-            '<tr><td>local-llm:8080</td><td>Qwen3.5-9B</td><td>LM Studio</td><td><span class="badge-active">● HEALTHY</span></td></tr>' +
-            '<tr><td>nvidia-nim:443</td><td>NEMO-3.5-SL</td><td>NVIDIA NIM</td><td><span class="badge-active">● HEALTHY</span></td></tr>';
-    }
+  setLed('led-local', s.local_calls>0);
+  setLed('led-cloud', s.cloud_calls>0);
+  setLed('led-cb', !s.circuit_breaker_open);
 
-    const tbodyL = document.getElementById('legend-table').querySelector('tbody');
-    if (!tbodyL.firstChild) {
-        tbodyL.innerHTML =
-            '<tr><td>● ●</td><td>Local LLM active routing</td></tr>' +
-            '<tr><td>○ ○</td><td>Cloud API standby/cooling</td></tr>' +
-            '<tr><td>● RED</td><td>Circuit breaker open (cloud blocked)</td></tr>';
-    }
+  document.getElementById('consensus').textContent=s.consensus||'--';
+  document.getElementById('combine').textContent=s.combine_strategy||'vote';
+  document.getElementById('split').textContent=s.split||'cloud_65_local_35';
+  document.getElementById('lastupd').textContent=new Date().toLocaleTimeString();
 
-    document.getElementById('ts').textContent = new Date().toISOString().replace(T,'T').slice(0,29);
-    document.getElementById('uptime').textContent = 'Uptime: ' + pad(Math.floor((Date.now() - (state.start || Date.now())) / 1000)) + 's';
+  const now=Date.now();
+  const dt=(now-prevTime)/1000;
+  const calls=s.local_calls+s.cloud_calls;
+  const rps=prevCalls>0 && dt>0 ? Math.round((calls-prevCalls)/dt) : 0;
+  prevCalls=calls;prevTime=now;
+  document.getElementById('rps').textContent=rps+' req/s';
 
-    requestAnimationFrame(drawAll);
+  document.getElementById('ts').textContent=new Date().toISOString().replace(T,'T').slice(0,29);
+  document.getElementById('uptime').textContent='Uptime: '+pad(Math.floor((now-(s.start||now))/1000))+'s';
+  document.getElementById('lastmsg').textContent='live @ '+new Date().toLocaleTimeString();
+
+  drawAll();
 }
 
-function connectWS(){
-    const ws = new WebSocket(WS_URL);
-    const statusEl = document.getElementById('ws-status');
-    ws.onopen = () => { statusEl.className = 'ws-connected'; statusEl.textContent = '● connected'; statusEl.title = WS_URL; };
-    ws.onclose = () => { statusEl.className = 'ws-disconnected'; statusEl.textContent = '● disconnected'; setTimeout(connectWS, 2000); };
-    ws.onmessage = (evt) => { try { applySnapshot(JSON.parse(evt.data)); } catch(e) { console.warn('bad ws msg', e); } };
+function setLed(id,on){
+  const el=document.getElementById(id);
+  if(on){el.className='led on'}else{el.className='led'}
 }
 
-function pollREST(){
-    fetch(REST_URL).then(r=>r.json()).then(applySnapshot).catch(()=>{});
+let charts={};
+function initCanvases(){
+  ['c1','c2','c3','c4','c5'].forEach(id=>{
+    const c=document.getElementById(id);c.width=c.clientWidth||280;c.height=100;
+    charts[id]=c.getContext('2d');
+  });
 }
+window.addEventListener('resize',()=>{['c1','c2','c3','c4','c5'].forEach(id=>{const c=document.getElementById(id);c.width=c.clientWidth||280;c.height=100;charts[id]=c.getContext('2d');});});
 
-function initCharts(){
-    const ids=['c1','c2','c3','c4','c5'];
-    ids.forEach(id=>{const c=document.getElementById(id); if(!c)return; c.width=c.clientWidth||280; c.height=135; charts[id]=c.getContext('2d');});
-    initDone=true;
-    window.addEventListener('resize',()=>{ids.forEach(id=>{const c=document.getElementById(id);if(c){c.width=c.clientWidth||280;c.height=135;}});});
+function drawLine(ctx,w,h,data,color,thresh){
+  ctx.clearRect(0,0,w,h);
+  if(data.length<2)return;
+  const max=Math.max(...data.filter(x=>x!=null))||1;
+  ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.lineCap='round';
+  for(let i=0;i<data.length;i++){
+    const x=(i/(data.length-1))*w; const y=h-(data[i]/max)*h*0.85-10;
+    if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+  }ctx.stroke();
+  if(thresh){
+    const ty=h-(thresh/max)*h*0.85-10;ctx.beginPath();ctx.moveTo(0,ty);ctx.lineTo(w,ty);ctx.strokeStyle='rgba(239,68,68,.4)';ctx.setLineDash([4,4]);ctx.stroke();ctx.setLineDash([]);
+  }
 }
-
+function drawGauge(ctx,w,h,value,label,color,maxVal){
+  ctx.clearRect(0,0,w,h);
+  const pct=Math.min(1,value/maxVal);
+  ctx.beginPath();ctx.arc(w/2,h/2,Math.min(w,h)/2-6,Math.PI*1.25,Math.PI*1.25+Math.PI*1.5*pct);ctx.strokeStyle=color;ctx.lineWidth=6;ctx.stroke();
+  ctx.fillStyle='#d1d5db';ctx.font='bold 10px monospace';ctx.textAlign='center';ctx.fillText(value.toFixed(1),w/2,h/2+2);ctx.fillStyle='#94a3b8';ctx.font='9px monospace';ctx.fillText(label,w/2,h/2+20);
+}
+let histTp=[],histLat=[],histCost=[];
+function pushHist(arr,v,n=60){arr.push(v);if(arr.length>n)arr.shift();return arr;}
 function drawAll(){
-    if(!initDone) return;
-    const ctxs = ['c1','c2','c3','c4','c5'].map(id=>document.getElementById(id));
-    ctxs.forEach(c=>{const ctx=c.getContext('2d'),w=c.width,h=135;if(w<50)return;ctx.clearRect(0,0,w,h);});
-
-    // c1: routing bars
-    const c1=document.getElementById('c1'),ctx1=c1.getContext('2d'),w1=c1.width,h1=c1.height;
-    ctx1.fillStyle='#161b22';ctx1.fillRect(0,0,w1,h1);
-    const l=state.local_calls||34, c=state.cloud_calls||76;
-    ctx1.fillStyle='#19875d';ctx1.fillRect(0,h1-l/2,w1/3,l/2);
-    ctx1.fillStyle='#F9A70F';ctx1.fillRect(w1/3,h1-c/2,w1/3,c/2);
-
-    // c3: latency spikes
-    const c3=document.getElementById('c3'),ctx3=c3.getContext('2d'),w3=c3.width,h3=c3.height;
-    ctx3.fillStyle='#161b22';ctx3.fillRect(0,0,w3,h3);
-    const lat=state.local_latency_ms||state.cloud_latency_ms||0;
-    ctx3.beginPath();ctx3.moveTo(0,h3-lat/20);ctx3.lineTo(w3,h3-lat/20);ctx3.strokeStyle='rgba(88,166,255,.3)';ctx3.stroke();
-
-    // c5: rolling throughput
-    const c5=document.getElementById('c5'),ctx5=c5.getContext('2d'),w5=c5.width,h5=c5.height;
-    ctx5.fillStyle='#161b22';ctx5.fillRect(0,0,w5,h5);
-    ctx5.beginPath();ctx5.moveTo(0,h5-(state.local_calls||34)*(h5/96));ctx5.lineTo(w5,h5-(state.cloud_calls||76)*(h5/96));ctx5.strokeStyle='rgba(88,166,255,.3)';ctx5.stroke();
-    if(state.latency>170){const x=w5-24,y=h5-(state.local_calls||32)*(h5/96);ctx5.beginPath();ctx5.arc(x,y,5,0,TWO_PI);ctx5.fillStyle='#FF5B5B';ctx5.fill();}
-
-    // c4: node dots
-    const c4=document.getElementById('c4'),ctx4=c4.getContext('2d'),w4=c4.width,h4=c4.height;
-    ctx4.fillStyle='#161b22';ctx4.fillRect(0,0,w4,h4);
-    ctx4.font='10px monospace';ctx4.fillStyle='#7daeff';ctx4.fillText('local-llm',w4/3,h4-14);ctx4.fillText('cloud-nim',w4-30,h4-14);
-    ctx4.beginPath();ctx4.arc(3,h4-(state.local_calls||34)*(h4/96),3,0,TWO_PI);ctx4.fillStyle='#19875d';ctx4.fill();
-    ctx4.beginPath();ctx4.arc(w4/2+Math.sin(Date.now()/20)*12,h4-(state.cloud_calls||76)*(h4/96),3,0,TWO_PI);ctx4.fillStyle='#F9A70F';ctx4.fill();
-
-    // c2: cost bar
-    const c2=document.getElementById('c2'),ctx2=c2.getContext('2d'),w2=c2.width,h2=c2.height;
-    ctx2.fillStyle='#161b22';ctx2.fillRect(0,0,w2,h2);
-    const costX=w2/3+(state.local_calls||34)*0.4,costY=h2-(state.local_cost_usd||0.08)*200,costW=Math.max(w2/3,(parseFloat((state.cloud_cost_usd||0)/10)).toFixed(2));
-    ctx2.fillStyle='#F9A70F';ctx2.fillRect(costX,costY,w2*costW,h2-costY);
+  const c1=document.getElementById('c1'),ctx1=c1.getContext('2d');ctx1.clearRect(0,0,c1.width,c1.height);drawLine(ctx1,c1.width,c1.height,pushHist(histTp,(state.local_calls||0)+(state.cloud_calls||0)),'#22d3ee');
+  const c3=document.getElementById('c3'),ctx3=c3.getContext('2d');ctx3.clearRect(0,0,c3.width,c3.height);drawLine(ctx3,c3.width,c3.height,pushHist(histLat,state.local_latency_ms||state.cloud_latency_ms||0),'#f59e0b',180);
+  const c5=document.getElementById('c5'),ctx5=c5.getContext('2d');ctx5.clearRect(0,0,c5.width,c5.height);drawLine(ctx5,c5.width,c5.height,pushHist(histCost,(state.local_cost_usd||0)+(state.cloud_cost_usd||0)),'#f59e0b',1);
+  drawGauge(document.getElementById('c4').getContext('2d'),c4.width,c4.height,state.local_calls||0,'local calls',100,'#22c55e');
+  drawGauge(document.getElementById('c2').getContext('2d'),c2.width,c2.height,state.cloud_calls||0,'cloud calls',100,'#f59e0b');
 }
 
-let TWO_PI=Math.PI*2;
-setInterval(drawAll,850);
+let ws=null;
+function connect(){
+  ws=new WebSocket(WS_URL);
+  ws.onopen=()=>{document.getElementById('ws').className='pill ws-connected';document.getElementById('ws').textContent='● connected'};
+  ws.onclose=()=>{document.getElementById('ws').className='pill ws-disconnected';document.getElementById('ws').textContent='● disconnected';setTimeout(connect,1500)};
+  ws.onmessage=(e)=>{try{applySnapshot(JSON.parse(e.data))}catch(e){}};
+}
+function poll(){fetch(REST_URL).then(r=>r.json()).then(applySnapshot).catch(()=>{})}
 
-if(!initDone){ initCharts(); }
-
-connectWS();
-setInterval(pollREST, 2000);
-applySnapshot(state); // initial empty draw
+initCanvases();connect();applySnapshot(state);
+setInterval(clock,1000);setInterval(pollREST,2000);setInterval(drawAll,900);
 </script>
 </body>
 </html>
