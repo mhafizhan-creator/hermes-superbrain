@@ -1,0 +1,19 @@
+Superbrain Hybrid AI Load Balancer
+Copyright (c) 2024 Hybrid AI Load Balancer Contributors
+
+This product includes software developed by the Hybrid AI Load Balancer Contributors
+(https://github.com/mhafizhan-creator/hermes-superbrain).
+
+This product includes software developed by Nous Research (Hermes Agent)
+licensed under Apache License 2.0.
+
+This product uses LM Studio for local inference, subject to LM Studio EULA.
+
+This product uses NVIDIA Nemotron models via NVIDIA API, subject to NVIDIA API Terms.
+
+Portions of this software are derived from Hermes Agent (Nous Research),
+licensed under Apache License 2.0.
+
+Superbrain components are licensed under MIT License.
+
+See LICENSE, CONTRIBUTORS, and THIRD_PARTY_LICENSES.md for details.

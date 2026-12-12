@@ -1,0 +1,17 @@
+# Hybrid AI Load Balancer - Contributors
+
+## Core Team
+- Muhammad Hafizhan (Founder, Architect) <hafizhan@superbrain.ai>
+
+## Contributors
+- (Add contributors as they join)
+
+## Attribution
+This project includes code derived from:
+- Hermes Agent (Nous Research) - Apache 2.0
+- Superbrain Project - MIT License
+- LM Studio (local inference) - Proprietary
+- NVIDIA Nemotron models - NVIDIA API Terms
+
+## Third-Party Licenses
+See THIRD_PARTY_LICENSES.md for full attribution.
