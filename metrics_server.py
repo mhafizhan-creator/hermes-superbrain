@@ -9,6 +9,7 @@ import json
 import logging
 import time
 from collections import deque
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 
 try:
@@ -82,6 +83,12 @@ if FastAPI is not None:
     async def health() -> JSONResponse:
         latest = await store.latest()
         return JSONResponse(content={"status": "ok", "ts": time.time(), "last_metric_ts": latest.get("ts", 0)})
+
+    @app.get("/", response_class=HTMLResponse)
+    async def dashboard_root() -> HTMLResponse:
+        """Serve the real-time load balancer dashboard."""
+        dashboard_path = Path(__file__).resolve().parent / "dashboards" / "index.html"
+        return HTMLResponse(content=dashboard_path.read_text(encoding="utf-8"))
 
     @app.websocket("/ws/live")
     async def ws_live(ws: WebSocket) -> None:
