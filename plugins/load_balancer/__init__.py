@@ -630,10 +630,7 @@ class LoadBalancerEngine(ContextEngine):
         return healthy
 
     def _circuit_open(self) -> bool:
-        if self._cb_blocked_until > time.monotonic():
-            return True
-        self._cb_failures = 0
-        return False
+        return self._cb_blocked_until > time.monotonic()
 
     def _consensus(self, local_result: str, cloud_result: str) -> str:
         try:
