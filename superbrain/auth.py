@@ -25,13 +25,14 @@ from superbrain.logging import get_logger
 
 logger = get_logger("superbrain.auth")
 
-# In production, load this from an env var or secret manager, never hardcode.
-DEFAULT_SECRET = "superbrain-change-me-in-production"
+# Load from env var or secret manager; never hardcode a default secret.
+# Fail-closed: if SUPERBRAIN_JWT_SECRET is unset, auth is disabled.
 
 
 def _get_secret() -> str:
     import os as _os
-    return _os.getenv("SUPERBRAIN_JWT_SECRET", DEFAULT_SECRET)
+
+    return _os.getenv("SUPERBRAIN_JWT_SECRET", "")
 
 
 def issue_access_token(subject: str, ttl_seconds: int = 900, secret: str | None = None, never_expire: bool = False) -> str:
