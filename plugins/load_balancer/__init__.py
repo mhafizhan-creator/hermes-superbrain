@@ -46,9 +46,9 @@ class LoadBalancerEngine(ContextEngine):
         "coding": ("nvidia/nemotron-3-ultra-550b-a55b", "nvidia"),
     }
 
-    # Default split: 65% cloud, 35% local
-    DEFAULT_CLOUD_PERCENT = 65
-    DEFAULT_LOCAL_PERCENT = 35
+    # Default split: 10% cloud, 90% local (more aggressive local-first)
+    DEFAULT_CLOUD_PERCENT = 10
+    DEFAULT_LOCAL_PERCENT = 90
 
     # Cost per 1K tokens (local = free)
     COST_PER_1K_TOKENS = {

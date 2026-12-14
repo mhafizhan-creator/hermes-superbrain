@@ -25,7 +25,7 @@ except ImportError:
 # Fallback: n-gram Jaccard similarity (no sklearn needed)
 def ngrams(text: str, n: int = 3) -> set:
     """Generate n-grams from text (lowercase, alphanumeric only)."""
-    text = re.sub(r'[^a-zA-Z0-9\s]', '', text.lower())
+    text = re.sub(r'[^a-zA-Z0-9\\s]', '', text.lower())
     words = text.split()
     if len(words) < n:
         return {text.lower()}
@@ -43,6 +43,20 @@ def jaccard_similarity(text1: str, text2: str, n: int = 3) -> float:
     union = len(set1 | set2)
     return intersection / union if union > 0 else 0.0
 
+def canonicalize_prompt(text: str) -> str:
+    """Canonicalize prompt for better cache matching.
+    Normalizes: whitespace, case, punctuation, common variations."""
+    # Lowercase
+    text = text.lower()
+    # Normalize whitespace
+    text = re.sub(r'\\s+', ' ', text)
+    # Remove punctuation (keep alphanumeric and spaces)
+    text = re.sub(r'[^a-z0-9\\s]', '', text)
+    # Remove common filler words
+    stopwords = {'the', 'a', 'an', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'how', 'what', 'why', 'when', 'where', 'who', 'is', 'are', 'can', 'could', 'would', 'should', 'do', 'does', 'did', 'please', 'help', 'me', 'tell', 'explain', 'show', 'write', 'create', 'make', 'build', 'code', 'function', 'script', 'program'}
+    words = [w for w in text.split() if w not in stopwords]
+    return ' '.join(words)
+
 
 class SemanticCache:
     """
@@ -52,7 +66,7 @@ class SemanticCache:
     """
     
     def __init__(self, db_path: str = "~/.cache/semantic_cache.db", 
-                 similarity_threshold: float = 0.85,  # Jaccard threshold
+                 similarity_threshold: float = 0.80,  # Lowered from 0.85 for more cache hits
                  max_entries: int = 10000,
                  ttl_seconds: int = 86400 * 30):  # 30 days
         
@@ -118,6 +132,9 @@ class SemanticCache:
         """Find similar cached entry using TF-IDF + cosine or n-gram Jaccard."""
         threshold = threshold or self.similarity_threshold
         
+        # Canonicalize prompt for better matching
+        canonical_prompt = canonicalize_prompt(prompt)
+        
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
@@ -136,7 +153,7 @@ class SemanticCache:
         # Try TF-IDF + cosine similarity first (if sklearn available)
         if HAS_SKLEARN and self._tfidf_matrix is not None:
             try:
-                query_vec = self._vectorizer.transform([prompt])
+                query_vec = self._vectorizer.transform([canonical_prompt])
                 sims = cosine_similarity(query_vec, self._tfidf_matrix).flatten()
                 best_idx = sims.argmax()
                 best_score = sims[best_idx]
@@ -146,9 +163,9 @@ class SemanticCache:
             except Exception:
                 pass
         
-        # Fallback: n-gram Jaccard similarity
+        # Fallback: n-gram Jaccard similarity on canonicalized prompts
         for row in rows:
-            score = jaccard_similarity(prompt, row['prompt_text'], n=3)
+            score = jaccard_similarity(canonical_prompt, canonicalize_prompt(row['prompt_text']), n=3)
             if score > best_score and score >= threshold:
                 best_score = score
                 best_match = dict(row)
@@ -157,25 +174,28 @@ class SemanticCache:
     
     def get(self, prompt: str) -> Optional[Dict[str, Any]]:
         """Get cached response if similar prompt exists."""
+        # Canonicalize prompt for better cache matching
+        canonical_prompt = canonicalize_prompt(prompt)
+        canonical_hash = hashlib.sha256(canonical_prompt.encode()).hexdigest()[:16]
+        
         with self._lock:
-            # First try exact hash match
-            prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()[:16]
+            # First try exact canonical hash match
             with sqlite3.connect(self.db_path) as conn:
                 conn.row_factory = sqlite3.Row
                 row = conn.execute(
-                    "SELECT * FROM cache WHERE prompt_hash = ?", (prompt_hash,)
+                    "SELECT * FROM cache WHERE prompt_hash = ?", (canonical_hash,)
                 ).fetchone()
                 if row:
                     # Update access stats
                     conn.execute(
                         "UPDATE cache SET access_count = access_count + 1, last_accessed = ? WHERE prompt_hash = ?",
-                        (time.time(), prompt_hash)
+                        (time.time(), canonical_hash)
                     )
                     conn.commit()
                     return dict(row)
             
-            # Try semantic similarity
-            match = self._find_similar(prompt)
+            # Try semantic similarity on canonicalized prompt
+            match = self._find_similar(canonical_prompt)
             if match:
                 # Update access stats
                 with sqlite3.connect(self.db_path) as conn:
@@ -189,16 +209,20 @@ class SemanticCache:
     
     def put(self, prompt: str, response: str, model_used: str) -> None:
         """Store response in cache."""
+        # Canonicalize prompt for better cache matching
+        canonical_prompt = canonicalize_prompt(prompt)
+        canonical_hash = hashlib.sha256(canonical_prompt.encode()).hexdigest()[:16]
+        
         with self._lock:
-            prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()[:16]
             now = time.time()
             
             with sqlite3.connect(self.db_path) as conn:
-                conn.execute("""
-                    INSERT OR REPLACE INTO cache 
-                    (prompt_hash, prompt_text, response, model_used, created_at, last_accessed, access_count)
-                    VALUES (?, ?, ?, ?, ?, ?, 1)
-                """, (prompt_hash, prompt, response, model_used, time.time(), now, 1))
+                conn.execute(
+                    "INSERT OR REPLACE INTO cache "
+                    "(prompt_hash, prompt_text, response, model_used, created_at, last_accessed, access_count) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (canonical_hash, prompt, response, model_used, time.time(), now, 1)
+                )
                 conn.commit()
             
             # Refresh vectorizer periodically
