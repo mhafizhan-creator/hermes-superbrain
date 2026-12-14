@@ -491,7 +491,7 @@ class SuperbrainApp:
             return "400 Bad Request", _json.dumps({"error": "issue required"}).encode("utf-8")
 
         provider = body.get("provider", "local").lower()
-        model = body.get("model", "qwen3.5-9b")
+        model = body.get("model", "gem4q4")
 
         compressed, saved_tokens = compress_issue_v2(raw_issue)
 

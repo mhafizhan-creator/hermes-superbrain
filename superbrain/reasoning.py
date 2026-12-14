@@ -97,7 +97,7 @@ from typing import Any
 logger = logging.getLogger("superbrain.reasoning")
 
 DEFAULT_LOCAL_URL = "http://127.0.0.1:1234"
-DEFAULT_MODEL = "qwen3.5-9b-the-defiant-fable-uncensored-heretic-neo-imatrix-max-mtp"
+DEFAULT_MODEL = "gem4q4"
 DEFAULT_CLOUD_PROVIDER = "nvidia"
 
 # Neon: unified token pool (1M tokens across input + thinking + output)

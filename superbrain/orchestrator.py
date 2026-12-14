@@ -44,7 +44,7 @@ class InferenceRouter:
             try:
                 import requests as _reqs
                 resp = _reqs.post(f"{self.local_url}/v1/chat/completions",
-                    json={"messages": [{"role": "user", "content": issue}], "model": os.getenv("HERMES_SUPERBRAIN_MODEL") or "qwen3.5-9b"},
+                    json={"messages": [{"role": "user", "content": issue}], "model": os.getenv("HERMES_SUPERBRAIN_MODEL") or "gem4q4", "max_tokens": 2000, "temperature": 0.2, "reasoning_effort": "none"},
                     timeout=10,
                 )
                 if resp.status_code == 200:

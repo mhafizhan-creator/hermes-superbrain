@@ -178,7 +178,7 @@ All tool results are sanitized before re-entering the reasoning loop:
 
 | Provider | Model | Use Case |
 |----------|-------|----------|
-| **Local (default)** | `qwen3.5-9b-the-defiant-fable` (LM Studio) | Private, zero-cost, offline-capable |
+| **Local (default)** | `gem4q4` (LM Studio) | Private, zero-cost, offline-capable |
 | **NVIDIA** | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Visual + reasoning, high throughput |
 | **DeepSeek** | `deepseek-chat` | Cost-efficient reasoning |
 | **OpenAI** | `gpt-4o-mini` / `gpt-4o` | General purpose |
@@ -251,7 +251,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
   "decode_hops": 1,
   "lean_savings": 1247,
   "provider": "local",
-  "model": "qwen3.5-9b-the-defiant-fable",
+  "model": "gem4q4",
   "signature": "a1b2c3d4..."
 }
 ```

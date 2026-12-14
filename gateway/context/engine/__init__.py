@@ -58,17 +58,67 @@ class FreeReasoningBrain(ContextBase):
         return thinking_md, final_resp
 
     def _fast_call(self, prompt: str, gate_label: str) -> str:
-        """Delegate to actual model; placeholder for production wiring."""
-        provider = self.provider or "lmstudio"  # fallback
+        """Delegate to actual model via LM Studio endpoint."""
+        import json, urllib.request
+        provider = self.provider or "lmstudio"
         if any(x in provider for x in ("deepseek",)):
             model = "deepseek/v3"
         elif any(x in provider for x in ("lmstudio",)):
-            model = "qwen3.5-9b-the-defiant-fable"
+            model = os.getenv("HERMES_SUPERBRAIN_MODEL") or "gem4q4"
         else:
             model = "nvidia/nemotron-3.5-lightning"
 
-        # Production wiring would hit Hermes superbrain API or LM Studio endpoint here.
-        return f"[{gate_label}] Model={model} Prompt={prompt[:120]}..."
+        try:
+            body = json.dumps({
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 1000,
+                "temperature": 0.2,
+                "reasoning_effort": "none",
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:1234/v1/chat/completions",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+        except Exception as exc:
+            return f"[{gate_label}] Error: {exc}"
+
+    def reason(self, issue: str, effort: str = "medium", model: str | None = None,
+               cloud_api_key: str | None = None, provider: str | None = None,
+               tools: list[dict] | None = None, token_budget_total: int = 1048576,
+               planner_mode: bool = False, prev_signature: str = "") -> Any:
+        """Reasoning interface compatible with SuperBrain's reason() contract."""
+        from types import SimpleNamespace
+        thinking_md, final_resp = self.process(issue)
+        return SimpleNamespace(
+            issue=issue,
+            effort=effort,
+            thinking=[],
+            answer=final_resp,
+            reasoning_tokens=len(thinking_md) // 4,
+            gates=["scope", "evidence", "verify", "report"],
+            model=self.model if hasattr(self, 'model') else model or os.getenv("HERMES_SUPERBRAIN_MODEL") or "gem4q4",
+            provider="local",
+            signature="",
+            tool_calls=[],
+            tool_results={},
+            latent_passes_total=0,
+            rlvr_scores={},
+            ultra_mode=False,
+            subagent_results=[],
+            token_budget={"total": token_budget_total, "used": 0, "remaining": token_budget_total, "input_tokens": 0, "thinking_tokens": 0, "output_tokens": 0},
+            prefix_cache_hits=0,
+            ipi_events=[],
+            lean_savings=0,
+            decode_hops=1,
+            planner_mode=False,
+            executor_results=[],
+        )
 
 
 def register_plugin(name: str = "reasoning-engine") -> None:
