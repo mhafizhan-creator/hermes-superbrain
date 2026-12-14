@@ -13,6 +13,7 @@ import json
 import time
 import random
 import requests
+import threading
 from typing import Dict, Any, Optional, List, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from agent.context_engine import ContextEngine
@@ -64,6 +65,17 @@ class LoadBalancerEngine(ContextEngine):
     MAX_RETRIES = 2
     RETRY_BACKOFF = 2
 
+    # Rate limiter for cloud (40 RPM for NVIDIA)
+    CLOUD_RATE_LIMIT_RPM = 40
+    _rate_limit_tokens: float = 40.0
+    _rate_limit_last_refill: float = 0.0
+    _rate_limit_lock = None
+
+    # 429 handling
+    RATE_LIMIT_MAX_RETRIES = 5
+    RATE_LIMIT_BASE_BACKOFF = 2.0
+    RATE_LIMIT_MAX_BACKOFF = 60.0
+
     # Metrics push interval (seconds)
     METRICS_PUSH_INTERVAL = 2.0  # Push every 2 seconds
     _last_metrics_push: float = 0.0
@@ -112,6 +124,11 @@ class LoadBalancerEngine(ContextEngine):
         # Health check cache
         self._health_cache = {"local": None, "cloud": None}
         self._health_ttl = 30
+
+        # Rate limiter for cloud (token bucket)
+        self._rate_limit_tokens = self.CLOUD_RATE_LIMIT_RPM
+        self._rate_limit_last_refill = time.monotonic()
+        self._rate_limit_lock = threading.Lock()
 
     # ===== Required Abstract Methods (no-op implementations) =====
 
@@ -627,7 +644,12 @@ class LoadBalancerEngine(ContextEngine):
 
         start = time.monotonic()
         last_error = None
-        for attempt in range(self.MAX_RETRIES + 1):
+        
+        # Rate limit handling with token bucket
+        self._acquire_rate_limit_token()
+        
+        # Retry with 429-specific handling
+        for attempt in range(self.RATE_LIMIT_MAX_RETRIES + 1):
             try:
                 r = requests.post(
                     self.SUPERBRAIN_ENDPOINT,
@@ -637,6 +659,32 @@ class LoadBalancerEngine(ContextEngine):
                     timeout=120
                 )
                 latency = time.monotonic() - start
+                
+                # Handle 429 specifically
+                if r.status_code == 429:
+                    # Extract retry-after header if present
+                    retry_after = r.headers.get("retry-after")
+                    if retry_after:
+                        try:
+                            wait_time = float(retry_after)
+                        except ValueError:
+                            wait_time = self.RATE_LIMIT_BASE_BACKOFF * (2 ** attempt)
+                    else:
+                        wait_time = min(
+                            self.RATE_LIMIT_BASE_BACKOFF * (2 ** attempt) + random.uniform(0, 1),
+                            self.RATE_LIMIT_MAX_BACKOFF
+                        )
+                    
+                    # Log rate limit hit
+                    self._record_stats("cloud", 0, 0, success=False)
+                    
+                    if attempt < self.RATE_LIMIT_MAX_RETRIES:
+                        time.sleep(wait_time)
+                        continue
+                    else:
+                        # Max retries exceeded, fall back to local
+                        return self._fallback_to_local(prompt, temperature, max_tokens, "rate_limited")
+                
                 r.raise_for_status()
                 data = r.json()
                 content = data["choices"][0]["message"]["content"]
@@ -671,6 +719,40 @@ class LoadBalancerEngine(ContextEngine):
             self._cb_blocked_until = time.monotonic() + self.CIRCUIT_BREAKER_COOLDOWN
 
         return json.dumps({"error": f"Cloud call failed after {self.MAX_RETRIES + 1} attempts: {str(last_error)}", "source": "cloud"})
+
+    def _acquire_rate_limit_token(self) -> None:
+        """Token bucket rate limiter for cloud API (40 RPM)."""
+        import threading
+        if self._rate_limit_lock is None:
+            self._rate_limit_lock = threading.Lock()
+        
+        with self._rate_limit_lock:
+            now = time.monotonic()
+            # Refill tokens based on elapsed time
+            elapsed = now - self._rate_limit_last_refill
+            if elapsed > 0:
+                refill = elapsed * (self.CLOUD_RATE_LIMIT_RPM / 60.0)
+                self._rate_limit_tokens = min(self.CLOUD_RATE_LIMIT_RPM, self._rate_limit_tokens + refill)
+                self._rate_limit_last_refill = now
+            
+            if self._rate_limit_tokens >= 1:
+                self._rate_limit_tokens -= 1
+                return
+            
+            # Wait for token to become available
+            wait_time = (1 - self._rate_limit_tokens) / (self.CLOUD_RATE_LIMIT_RPM / 60.0)
+            time.sleep(wait_time)
+            self._rate_limit_tokens -= 1
+
+    def _fallback_to_local(self, prompt: str, temperature: float, max_tokens: int, reason: str) -> str:
+        """Fallback to local model when cloud is unavailable/rate limited."""
+        result = self._call_local(prompt, temperature, max_tokens)
+        try:
+            result_data = json.loads(result)
+            result_data["fallback_reason"] = reason
+            return json.dumps(result_data)
+        except:
+            return result
 
     # ===== Stats, Health, Circuit Breaker =====
 
