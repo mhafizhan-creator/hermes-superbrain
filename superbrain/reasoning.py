@@ -1,3 +1,9 @@
+# Copyright (c) 2026 Hybrid AI Load Balancer Contributors
+# SPDX-License-Identifier: MIT
+#
+# This file is part of the Superbrain Hybrid AI Load Balancer project.
+# See LICENSE file for full license text.
+
 """Hermes brain: Claude Fable adaptive thinking + ChatGPT Astra reasoning effort + Gemini 4 Neon long-context patterns.
 
 Mixture of three frontier reasoning styles:

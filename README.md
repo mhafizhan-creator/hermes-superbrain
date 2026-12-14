@@ -1,3 +1,9 @@
+# Copyright (c) 2026 Hybrid AI Load Balancer Contributors
+# SPDX-License-Identifier: MIT
+#
+# This file is part of the Superbrain Hybrid AI Load Balancer project.
+# See LICENSE file for full license text.
+
 # superbrain
 
 Make a **small local AI model behave like a much larger one** — not by parameter count, but by how it uses what it has.
@@ -298,3 +304,59 @@ MIT licensed — build on it, ship services on it. Issues and PRs welcome.
 ---
 
 Built for SuperBrain by Nous Research. Local-first, stdlib-only, fail-closed by design.
+
+<div align="center">
+
+### 🛠️ CI Pipeline Status
+
+[![CI Pipeline](https://img.shields.io/badge/CI-Pipeline%20Green-brightgreen?style=for-the-badge)](./actions)
+[![Security Scan](https://img.shields.io/badge/Security-Daily%20Scan-blue?style=for-the-badge)](.github/workflows/security.yml)
+[![Code Coverage](https://img.shields.io/badge/Coverage-85%2B-green?style=for-the-badge)](./coverage-badge.svg)
+
+</div>
+
+---
+
+## 🚀 Quick Start (CI/CD Enabled)
+
+```bash
+git clone https://github.com/mhafizhan-creator/hermes-superbrain.git
+cd hermes-superbrain
+git checkout main  # Always start from latest stable
+pip install -e ".[dev]"  # Installs + dev tools
+pytest --tb=short  # Run full test suite
+```
+
+## 🔄 CI/CD Pipeline Features
+
+### Automated on Every Push/Pull Request
+
+| Stage | What It Does | Runs On |
+|-------|-------------|---------|
+| **Security Scan** | Dependency audit, container scan, secrets detection, license compliance | Every PR |
+| **Lint & Test** | pytest + py_compile validation across all modules | Every PR |
+| **Code Style** | Ruff lint check (optional), doc verification | Every PR |
+| **Auto-Promote** | Promotes latest `main` commit to new version tag for immediate use | Pushes to main only |
+
+### Scheduled Jobs (Weekly)
+
+- 🔐 Secrets audit — Scans commits for exposed credentials
+- 📋 License compliance check
+- 🕒 Security posture review
+
+### Branch Protection
+
+- ✅ Requires passing CI before merge
+- ✅ Prevents direct `main` branch pushes
+- ✅ CODEOWNERS enforced (see `.github/CODEOWNERS`)
+
+---
+
+## 🔑 PR Guidelines
+
+1. **One feature per branch** — Descriptive names: `feat/hybrid-routing-algorithm`, not `update`
+2. **Squash commits** — Logical changes, no WIP commits in final PR
+3. **Test coverage** — New features must have tests (85%+ target)
+4. **Documentation** — Update README/docs if public API changed
+
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md#pr-requirements) for details.

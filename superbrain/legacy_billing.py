@@ -1,3 +1,9 @@
+# Copyright (c) 2026 Hybrid AI Load Balancer Contributors
+# SPDX-License-Identifier: MIT
+#
+# This file is part of the Superbrain Hybrid AI Load Balancer project.
+# See LICENSE file for full license text.
+
 """Billing and subscription layer for superbrain pay tier.
 
 Subscription status is intentionally a stub: this file defines where you plug

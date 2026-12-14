@@ -17,6 +17,13 @@ from typing import Dict, Any, Optional, List, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from agent.context_engine import ContextEngine
 
+# Semantic cache for load balancer
+try:
+    from plugins.load_balancer.semantic_cache import get_cached_response, cache_response, get_cache_stats
+    HAS_SEMANTIC_CACHE = True
+except ImportError:
+    HAS_SEMANTIC_CACHE = False
+
 
 class LoadBalancerEngine(ContextEngine):
     """Parallel local + cloud routing with weighted result combination."""
@@ -25,7 +32,7 @@ class LoadBalancerEngine(ContextEngine):
 
     # Model endpoints
     LOCAL_ENDPOINT = "http://127.0.0.1:1234/v1/chat/completions"
-    LOCAL_MODEL = "qwen3.5-9b-the-defiant-fable-uncensored-heretic-neo-imatrix-max-mtp"
+    LOCAL_MODEL = "gem4q4"
     SUPERBRAIN_ENDPOINT = "http://127.0.0.1:8765/v1/chat/completions"
 
     # Metrics server for real-time dashboard
@@ -191,6 +198,19 @@ class LoadBalancerEngine(ContextEngine):
 
         try:
             prompt = args["prompt"]
+            
+            # Check semantic cache first
+            if HAS_SEMANTIC_CACHE:
+                cached = get_cached_response(prompt)
+                if cached:
+                    return json.dumps({
+                        "source": "cache",
+                        "model": cached.get("model_used", "unknown"),
+                        "content": cached.get("response", ""),
+                        "cached": True,
+                        "similarity": "semantic"
+                    })
+
             task_type = args.get("task_type", "auto")
             split = args.get("split", "cloud_65_local_35")
             combine_strategy = args.get("combine_strategy", "vote")
@@ -221,10 +241,30 @@ class LoadBalancerEngine(ContextEngine):
                     # Cloud unavailable -> fall back to local
                     return self._call_local(prompt, temperature, max_tokens)
                 cloud_model = self._get_cloud_model_for_task(task_type)
-                return self._call_cloud(prompt, cloud_model, temperature, max_tokens)
+                result = self._call_cloud(prompt, cloud_model, temperature, max_tokens)
+                # Cache the response
+                if HAS_SEMANTIC_CACHE:
+                    try:
+                        result_data = json.loads(result)
+                        if "content" in result_data:
+                            cache_response(prompt, result_data["content"], 
+                                         result_data.get("model", "cloud"))
+                    except:
+                        pass
+                return result
 
             elif route == "local":
-                return self._call_local(prompt, temperature, max_tokens)
+                result = self._call_local(prompt, temperature, max_tokens)
+                # Cache the response
+                if HAS_SEMANTIC_CACHE:
+                    try:
+                        result_data = json.loads(result)
+                        if "content" in result_data:
+                            cache_response(prompt, result_data["content"],
+                                         result_data.get("model", "local"))
+                    except:
+                        pass
+                return result
 
             else:  # route == "both" (consensus)
                 start = time.monotonic()
@@ -254,6 +294,13 @@ class LoadBalancerEngine(ContextEngine):
                 combined["wall_clock_ms"] = round((time.monotonic() - start) * 1000, 2)
                 combined["split"] = f"cloud_{cloud_pct}_local_{local_pct}"
                 self._record_stats("combined", time.monotonic() - start, 0, True)
+                # Cache the combined response
+                if HAS_SEMANTIC_CACHE:
+                    try:
+                        cache_response(prompt, combined.get("content", ""), 
+                                     combined.get("source", "combined"))
+                    except:
+                        pass
                 return json.dumps(combined)
 
         except Exception as e:
