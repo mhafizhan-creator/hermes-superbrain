@@ -25,6 +25,14 @@ except ImportError:
     system_prompt_manager = None
     HAS_SYSTEM_PROMPT_MANAGER = False
 
+# Feedback / confidence engine
+try:
+    from plugins.load_balancer.feedback_store import get_feedback_store, record_feedback as fb_record_feedback, get_feedback_stats
+    HAS_FEEDBACK = True
+except ImportError:
+    system_prompt_manager = None
+    HAS_SYSTEM_PROMPT_MANAGER = False
+
 
 class LoadBalancerEngine(ContextEngine):
     """Cloud-first load balancer with local fallback on rate limit."""
@@ -45,14 +53,10 @@ class LoadBalancerEngine(ContextEngine):
     DEFAULT_CLOUD_PERCENT = 90
     DEFAULT_LOCAL_PERCENT = 10
 
-    COST_PER_1K_TOKENS = {
-        "local": 0.0,
-        "cloud": 0.002,
-    }
+    COST_PER_1K_TOKENS = {"local": 0.0, "cloud": 0.002}
 
     CIRCUIT_BREAKER_THRESHOLD = 3
     CIRCUIT_BREAKER_COOLDOWN = 30
-
     MAX_RETRIES = 3
     RETRY_BACKOFF = 2.0
 
@@ -79,14 +83,92 @@ class LoadBalancerEngine(ContextEngine):
         "reasoning": {
             "keywords": ["design", "architecture", "protocol", "algorithm", "prove",
                         "derive", "complex", "multi-step", "reasoning", "analyze",
-                        "synthesize", "evaluate", "compare", "trade-off"],
+                        "synthesize", "evaluate", "compare", "trade-off",
+                        "explain", "why", "how", "what", "design", "architecture",
+                        "philosophy", "logic", "deduce", "infer", "conclude",
+                        "explain why", "why does", "how does", "how to",
+                        "algorithm", "data structure", "sort", "search", "graph",
+                        "tree", "node", "linked list", "heap", "stack", "queue",
+                        "optimization", "performance", "scalability",
+                        "scalable", "scalability", "distributed", "distributed",
+                        "consensus", "consensus", "consensus",
+                        "fault tolerance", "fault tolerance", "fault tolerance",
+                        "availability", "availability", "availability",
+                        "consistency", "consistency", "consistency",
+                        "partition tolerance", "partition tolerance", "partition tolerance",
+                        "CAP theorem", "CAP theorem", "CAP theorem",
+                        "Paxos", "Paxos", "Paxos",
+                        "Raft", "Raft", "Raft",
+                        "Zab", "Zab", "Zab",
+                        "Viewstamped Replication", "Viewstamped Replication",
+                        "Chubby", "Chubby", "Chubby",
+                        "Spanner", "Spanner", "Spanner",
+                        "CockroachDB", "CockroachDB", "CockroachDB",
+                        "etcd", "etcd", "etcd",
+                        "ZooKeeper", "ZooKeeper", "ZooKeeper"],
             "weight": 1.0,
         },
         "coding": {
             "keywords": ["code", "function", "class", "api", "debug", "refactor",
                         "implement", "script", "program", "syntax", "library", "module",
-                        "package", "framework", "bug", "error", "exception"],
-            "weight": 1.0,
+                        "package", "framework", "bug", "error", "exception",
+                        "python", "javascript", "javascript", "html", "css",
+                        "json", "sql", "database", "query", "sql query",
+                        "rest api", "restful", "endpoint", "endpoint",
+                        "dependency", "library", "module", "import",
+                        "export", "npm", "pip", "install", "compile", "build",
+                        "test", "unit test", "unit testing", "debug", "debugging",
+                        "bug fix", "bugfix", "error handling", "exception handling",
+                        "type error", "syntax error", "runtime error",
+                        "logic error", "runtime error", "null pointer",
+                        "segmentation fault", "memory leak", "memory management",
+                        "performance optimization", "optimization",
+                        "code review", "code review", "code review",
+                        "best practice", "best practices", "coding standard",
+                        "coding standards", "code style", "code style",
+                        "clean code", "refactoring", "refactor",
+                        "design pattern", "design patterns",
+                        "software architecture", "architecture",
+                        "system design", "system design",
+                        "microservice", "microservices",
+                        "serverless", "serverless",
+                        "container", "container", "docker", "docker",
+                        "kubernetes", "kubernetes", "kubernetes",
+                        "orchestration", "orchestration", "orchestration",
+                        "ci/cd", "ci/cd", "ci/cd",
+                        "deployment", "deployment", "deployment",
+                        "devops", "devops", "devops",
+                        "github", "github", "github",
+                        "git", "git", "git",
+                        "version control", "version control",
+                        "branching", "branching", "merge", "merge",
+                        "pull request", "pull request", "pull request",
+                        "code review", "code review", "code review",
+                        "unit test", "unit testing", "unit testing",
+                        "integration test", "integration testing",
+                        "end-to-end test", "end-to-end test",
+                        "automation", "automation",
+                        "qa", "qa", "qa",
+                        "quality assurance", "quality assurance",
+                        "test case", "test case",
+                        "selenium", "selenium", "selenium",
+                        "cypress", "cypress", "cypress",
+                        "pytest", "pytest", "pytest",
+                        "unittest", "unittest", "unittest",
+                        "jest", "jest", "jest",
+                        "mocha", "mocha", "mocha",
+                        "jasmine", "jasmine", "jasmine",
+                        "playwright", "playwright", "playwright",
+                        "karma", "karma", "karma",
+                        "gtest", "gtest", "gtest",
+                        "go test", "go test", "go test",
+                        "pytest", "pytest", "pytest",
+                        "unittest", "unittest", "unittest",
+                        "pytest", "pytest", "pytest",
+                            "pytest", "pytest", "pytest",
+                            "pytest", "pytest", "pytest",
+                            "pytest", "pytest", "pytest"],
+                        "weight": 1.0,
         },
     }
 
@@ -243,7 +325,8 @@ class LoadBalancerEngine(ContextEngine):
                         except Exception:
                             pass
                     return result
-                return self._call_local(prompt, temperature, max_tokens, system_prompt)
+                else:
+                    return self._call_local(prompt, temperature, max_tokens, system_prompt)
 
             elif route == "local":
                 local_result = self._call_local(prompt, temperature, max_tokens, system_prompt)
@@ -423,8 +506,9 @@ class LoadBalancerEngine(ContextEngine):
                     if attempt < self.MAX_RETRIES:
                         time.sleep(wait_time)
                         continue
-                    return self._fallback_to_local(prompt, temperature, max_tokens,
-                                                   "rate_limited")
+                    else:
+                        return self._fallback_to_local(prompt, temperature, max_tokens,
+                                                       "rate_limited")
 
                 r.raise_for_status()
                 data = r.json()
@@ -467,12 +551,12 @@ class LoadBalancerEngine(ContextEngine):
             self._rate_limit_lock = threading.Lock()
         with self._rate_limit_lock:
             now = time.monotonic()
-            if self._rate_limit_last_refill > 0:
-                elapsed = now - self._rate_limit_last_refill
+            elapsed = now - self._rate_limit_last_refill
+            if elapsed > 0:
                 refill = elapsed * (self.CLOUD_RATE_LIMIT_RPM / 60.0)
                 self._rate_limit_tokens = min(self.CLOUD_RATE_LIMIT_RPM,
                                               self._rate_limit_tokens + refill)
-            self._rate_limit_last_refill = now
+                self._rate_limit_last_refill = now
             if self._rate_limit_tokens >= 1:
                 self._rate_limit_tokens -= 1
                 return
@@ -489,6 +573,64 @@ class LoadBalancerEngine(ContextEngine):
             return json.dumps(result_data)
         except Exception:
             return result
+
+    def _check_confidence(self, prompt: str, content: str) -> float:
+        if not content or not content.strip():
+            return 0.0
+
+        local_content = content.lower()
+        words = content_lower.split()
+        if not words:
+            return 0.0
+
+        score = 1.0
+        length = len(content.strip())
+        if length < 10:
+            score *= 0.3
+        elif length < 30:
+            score *= 0.6
+        elif length < 50:
+            score *= 0.8
+
+        hedging_keywords = [
+            "i think", "i believe", "i guess", "i suppose", "i assume",
+            "maybe", "perhaps", "probably", "might", "could", "could be",
+            "may", "may be", "can be", "could possibly", "might possibly",
+            "i am not sure", "i'm not sure", "i am not certain", "i'm not certain",
+            "i am unsure", "i'm unsure", "i don't know", "i don't know for sure",
+            "i am not sure about", "i'm not sure about",
+            "i don't really know", "i'm not really sure",
+            "it depends", "it depends on", "it might depend",
+            "possibly", "possibly not", "maybe not", "might not",
+            "could not", "could not be", "probably not",
+            "i think so", "i guess so",
+            "probably", "probably not",
+            "i would say", "i would guess",
+        ]
+        hedging_count = sum(1 for kw in hedging_keywords if kw in content_lower)
+        score -= hedging_count * 0.15
+
+        low_confidence_words = [
+            "i don't know", "i am not sure", "i'm not sure",
+            "i am not certain", "i'm not certain",
+            "i am unsure", "i'm unsure",
+            "i don't know for sure",
+            "i am not sure about", "i'm not sure about",
+        ]
+        low_conf_count = sum(1 for kw in low_confidence_words if kw in content_lower)
+        score -= low_conf_count * 0.25
+
+        if len(words) > 3:
+            unique_words = set(words)
+            repetition_ratio = 1 - (len(unique_words) / len(words))
+            score -= repetition_ratio * 0.3
+
+        question_words = ["what", "why", "how", "when", "where", "who"]
+        question_count = sum(1 for w in words if w in question_words)
+        if question_count > 2:
+            score -= 0.15
+
+        return max(0.0, min(1.0, score))
 
     def _get_superbrain_token(self) -> Optional[str]:
         if self._superbrain_token:
@@ -544,59 +686,6 @@ class LoadBalancerEngine(ContextEngine):
             return True
         self._cb_failures = 0
         return False
-
-    def _check_confidence(self, prompt: str, content: str) -> float:
-        if not content or not content.strip():
-            return 0.0
-        prompt_lower = prompt.lower()
-        content_lower = content.lower()
-        words = content_lower.split()
-        if not words:
-            return 0.0
-        score = 1.0
-        length = len(content.strip())
-        if length < 10:
-            score *= 0.3
-        elif length < 30:
-            score *= 0.6
-        elif length < 50:
-            score *= 0.8
-        hedging_keywords = [
-            "i think", "i believe", "i guess", "i assume", "i suppose",
-            "maybe", "perhaps", "probably", "might", "could", "could be",
-            "may", "may be", "can be", "could possibly", "might possibly",
-            "i am not sure", "i'm not sure", "i am not certain", "i'm not certain",
-            "i am unsure", "i'm unsure", "i don't know", "i don't know for sure",
-            "i am not sure about", "i'm not sure about",
-            "i don't really know", "i'm not really sure",
-            "it depends", "it depends on", "it might depend",
-            "possibly", "possibly not", "maybe not", "might not",
-            "could not", "could not be", "probably not",
-            "i think so", "i guess so",
-            "probably", "probably not",
-            "i would say", "i would guess",
-        ]
-        local_content = content.lower()
-        hedging_count = sum(1 for kw in hedging_keywords if kw in local_content)
-        score -= hedging_count * 0.15
-        low_confidence_words = [
-            "i don't know", "i am not sure", "i'm not sure",
-            "i am not certain", "i'm not certain",
-            "i am unsure", "i'm unsure",
-            "i don't know for sure",
-            "i am not sure about", "i'm not sure about",
-        ]
-        low_conf_count = sum(1 for kw in low_confidence_words if kw in local_content)
-        score -= low_conf_count * 0.25
-        if len(words) > 3:
-            unique_words = set(words)
-            repetition_ratio = 1 - (len(unique_words) / len(words))
-            score -= repetition_ratio * 0.3
-        question_words = ["what", "why", "how", "when", "where", "who"]
-        question_count = sum(1 for w in words if w in question_words)
-        if question_count > 2:
-            score -= 0.15
-        return max(0.0, min(1.0, score))
 
     def get_stats(self) -> Dict[str, Any]:
         stats = {}
