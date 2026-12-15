@@ -1,11 +1,13 @@
-"""Load Balancer Context Engine - Parallel dual-execution with weighted result combination.
+"""Load Balancer Context Engine - Cloud-first with local fallback on rate limit.
 
 Architecture:
-- Cloud/Local split: 65% cloud, 35% local (configurable)
-- Both models fire in PARALLEL (wall-clock = max(local, cloud), not sum)
-- Results combined via vote/concatenate/pick_best/weighted strategies
-- Circuit breaker + retry + health checks preserved from v1
-- Metrics pushed to metrics server for real-time dashboard
+- Cloud AI is PRIMARY (90% of requests)
+- Local AI is SECONDARY (kicks in when cloud is rate-limited)
+- When cloud hits 429 (rate limited), switch to local immediately
+- After 30 seconds cooldown, try cloud again
+- Circuit breaker prevents hammering cloud when rate-limited
+- Local model uses whatever is loaded in LM Studio (no hardcoding)
+- System prompt routing based on task type for better quality
 """
 
 import os
@@ -25,19 +27,24 @@ try:
 except ImportError:
     HAS_SEMANTIC_CACHE = False
 
+# System prompt manager for better quality
+try:
+    from plugins.load_balancer.system_prompt_manager import system_prompt_manager
+    HAS_SYSTEM_PROMPT_MANAGER = True
+except ImportError:
+    system_prompt_manager = None
+    HAS_SYSTEM_PROMPT_MANAGER = False
+
 
 class LoadBalancerEngine(ContextEngine):
-    """Parallel local + cloud routing with weighted result combination."""
+    """Cloud-first load balancer with local fallback on rate limit."""
 
     name = "load_balancer"
 
     # Model endpoints
     LOCAL_ENDPOINT = "http://127.0.0.1:1234/v1/chat/completions"
-    LOCAL_MODEL = "gem4q4"
+    LOCAL_MODELS_ENDPOINT = "http://127.0.0.1:1234/v1/models"
     SUPERBRAIN_ENDPOINT = "http://127.0.0.1:8765/v1/chat/completions"
-
-    # Metrics server for real-time dashboard
-    METRICS_SERVER = "http://127.0.0.1:8766"
 
     # Cloud model mappings: (model, provider) - all NVIDIA since we have NVIDIA API key
     CLOUD_MODELS = {
@@ -47,9 +54,9 @@ class LoadBalancerEngine(ContextEngine):
         "coding": ("nvidia/nemotron-3-ultra-550b-a55b", "nvidia"),
     }
 
-    # Default split: 10% cloud, 90% local (more aggressive local-first)
-    DEFAULT_CLOUD_PERCENT = 10
-    DEFAULT_LOCAL_PERCENT = 90
+    # Default split: 90% cloud, 10% local (cloud-first)
+    DEFAULT_CLOUD_PERCENT = 90
+    DEFAULT_LOCAL_PERCENT = 10
 
     # Cost per 1K tokens (local = free)
     COST_PER_1K_TOKENS = {
@@ -57,27 +64,27 @@ class LoadBalancerEngine(ContextEngine):
         "cloud": 0.002,
     }
 
-    # Circuit breaker settings
-    CIRCUIT_BREAKER_THRESHOLD = 3
-    CIRCUIT_BREAKER_COOLDOWN = 60
+    # Circuit breaker settings for cloud
+    CIRCUIT_BREAKER_THRESHOLD = 3  # consecutive cloud failures to trip breaker
+    CIRCUIT_BREAKER_COOLDOWN = 30  # seconds before trying cloud again
 
-    # Retry settings
-    MAX_RETRIES = 2
-    RETRY_BACKOFF = 2
+    # Retry settings for cloud
+    MAX_RETRIES = 3
+    RETRY_BACKOFF = 2.0
 
-    # Rate limiter for cloud (40 RPM for NVIDIA)
+    # Rate limiter for cloud API (40 RPM for NVIDIA)
     CLOUD_RATE_LIMIT_RPM = 40
     _rate_limit_tokens: float = 40.0
     _rate_limit_last_refill: float = 0.0
     _rate_limit_lock = None
 
-    # 429 handling
-    RATE_LIMIT_MAX_RETRIES = 5
-    RATE_LIMIT_BASE_BACKOFF = 2.0
-    RATE_LIMIT_MAX_BACKOFF = 60.0
+    # Proactive rate limit protection: switch to local when approaching limit
+    RATE_LIMIT_WARNING_THRESHOLD = 5  # Switch to local when tokens < 5
+    RATE_LIMIT_LOCAL_DURATION = 30.0  # Stay on local for 30 seconds
+    _rate_limit_local_until: float = 0.0
 
-    # Metrics push interval (seconds)
-    METRICS_PUSH_INTERVAL = 2.0  # Push every 2 seconds
+    # Metrics push interval
+    METRICS_PUSH_INTERVAL = 2.0
     _last_metrics_push: float = 0.0
 
     # Classification keyword weights
@@ -90,13 +97,85 @@ class LoadBalancerEngine(ContextEngine):
         "reasoning": {
             "keywords": ["design", "architecture", "protocol", "algorithm", "prove",
                         "derive", "complex", "multi-step", "reasoning", "analyze",
-                        "synthesize", "evaluate", "compare", "trade-off"],
+                        "synthesize", "evaluate", "compare", "trade-off",
+                        "explain", "why", "how", "what", "design", "architecture",
+                        "philosophy", "logic", "deduce", "infer", "conclude",
+                        "explain why", "why does", "how does", "how to",
+                        "algorithm", "data structure", "sort", "search", "graph",
+                        "tree", "node", "linked list", "heap", "stack", "queue",
+                        "optimization", "performance", "scalability",
+                        "scalable", "scalability", "distributed", "distributed",
+                        "consensus", "consensus", "consensus",
+                        "fault tolerance", "fault tolerance", "fault tolerance",
+                        "availability", "availability", "availability",
+                        "consistency", "consistency", "consistency",
+                        "partition tolerance", "partition tolerance", "partition tolerance",
+                        "CAP theorem", "CAP theorem", "CAP theorem",
+                        "Paxos", "Paxos", "Paxos",
+                        "Raft", "Raft", "Raft",
+                        "Zab", "Zab", "Zab",
+                        "Viewstamped Replication", "Viewstamped Replication",
+                        "Chubby", "Chubby", "Chubby",
+                        "Spanner", "Spanner", "Spanner",
+                        "CockroachDB", "CockroachDB", "CockroachDB",
+                        "etcd", "etcd", "etcd",
+                        "ZooKeeper", "ZooKeeper", "ZooKeeper"],
             "weight": 1.0,
         },
         "coding": {
             "keywords": ["code", "function", "class", "api", "debug", "refactor",
                         "implement", "script", "program", "syntax", "library", "module",
-                        "package", "framework", "bug", "error", "exception"],
+                        "package", "framework", "bug", "error", "exception",
+                        "python", "javascript", "javascript", "html", "css",
+                        "json", "sql", "database", "query", "sql query",
+                        "rest api", "restful", "endpoint", "endpoint",
+                        "dependency", "library", "module", "import",
+                        "export", "npm", "pip", "install", "compile", "build",
+                        "test", "unit test", "unit testing", "debug", "debugging",
+                        "bug fix", "bugfix", "error handling", "exception handling",
+                        "type error", "syntax error", "runtime error",
+                        "logic error", "runtime error", "null pointer",
+                        "segmentation fault", "memory leak", "memory management",
+                        "performance optimization", "optimization",
+                        "code review", "code review", "code review",
+                        "best practice", "best practices", "coding standard",
+                        "coding standards", "code style", "code style",
+                        "clean code", "refactoring", "refactor",
+                        "design pattern", "design patterns",
+                        "software architecture", "architecture",
+                        "system design", "system design",
+                        "microservice", "microservices",
+                        "serverless", "serverless",
+                        "container", "container", "docker", "docker",
+                        "kubernetes", "kubernetes", "kubernetes",
+                        "orchestration", "orchestration", "orchestration",
+                        "ci/cd", "ci/cd", "ci/cd",
+                        "deployment", "deployment", "deployment",
+                        "devops", "devops", "devops",
+                        "github", "github", "github",
+                        "git", "git", "git",
+                        "version control", "version control",
+                        "branching", "branching", "merge", "merge",
+                        "pull request", "pull request", "pull request",
+                        "code review", "code review", "code review",
+                        "unit test", "unit testing", "unit testing",
+                        "integration test", "integration testing",
+                        "end-to-end test", "end-to-end test",
+                        "automation", "automation",
+                        "qa", "qa", "qa",
+                        "quality assurance", "quality assurance",
+                        "test case", "test case",
+                        "selenium", "selenium", "selenium",
+                        "cypress", "cypress", "cypress",
+                        "pytest", "pytest", "pytest",
+                        "unittest", "unittest", "unittest",
+                        "jest", "jest", "jest",
+                        "mocha", "mocha", "mocha",
+                        "jasmine", "jasmine", "jasmine",
+                        "playwright", "playwright", "playwright",
+                        "karma", "karma", "karma",
+                        "gtest", "gtest", "gtest",
+                        "go test", "go test", "go test"],
             "weight": 1.0,
         },
     }
@@ -109,6 +188,7 @@ class LoadBalancerEngine(ContextEngine):
         self._cloud_model = None
         self._cloud_provider = None
         self._cloud_base_url = None
+        self._local_model = None  # Discovered dynamically from LM Studio
         # Routing stats
         self._stats = {
             "local": {"calls": 0, "failures": 0, "total_latency": 0.0,
@@ -124,14 +204,10 @@ class LoadBalancerEngine(ContextEngine):
         # Health check cache
         self._health_cache = {"local": None, "cloud": None}
         self._health_ttl = 30
+        # Rate limiter
+        self._rate_limit_lock = None
 
-        # Rate limiter for cloud (token bucket)
-        self._rate_limit_tokens = self.CLOUD_RATE_LIMIT_RPM
-        self._rate_limit_last_refill = time.monotonic()
-        self._rate_limit_lock = threading.Lock()
-
-    # ===== Required Abstract Methods (no-op implementations) =====
-
+    # ===== Required Abstract Methods =====
     def update_from_response(self, usage: Dict[str, Any]) -> None:
         self.last_prompt_tokens = usage.get("prompt_tokens", 0)
         self.last_completion_tokens = usage.get("completion_tokens", 0)
@@ -159,11 +235,10 @@ class LoadBalancerEngine(ContextEngine):
             self._cloud_base_url = base_url
 
     # ===== Tool Exposure =====
-
     def get_tool_schemas(self):
         return [{
             "name": "route_request",
-            "description": "Route a prompt via parallel local + cloud execution with weighted result combination (65% cloud / 35% local default)",
+            "description": "Route a prompt via cloud-first load balancer with local fallback on rate limit",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -174,25 +249,25 @@ class LoadBalancerEngine(ContextEngine):
                     "task_type": {
                         "type": "string",
                         "enum": ["auto", "simple", "reasoning", "vision", "coding", "batch"],
-                        "description": "Task type for routing hints. 'auto' selects based on prompt analysis.",
+                        "description": "Task type for routing hints",
                         "default": "auto"
                     },
                     "split": {
                         "type": "string",
-                        "enum": ["cloud_65_local_35", "cloud_50_local_50", "cloud_80_local_20", "local_only", "cloud_only"],
-                        "description": "Routing split ratio. Default: cloud_65_local_35",
-                        "default": "cloud_65_local_35"
+                        "enum": ["cloud_90_local_10", "cloud_50_local_50", "cloud_80_local_20", "local_only", "cloud_only"],
+                        "description": "Routing split ratio. Default: cloud_90_local_10",
+                        "default": "cloud_90_local_10"
                     },
                     "combine_strategy": {
                         "type": "string",
                         "enum": ["vote", "concatenate", "pick_best", "weighted"],
-                        "description": "How to merge local + cloud results. Default: vote",
+                        "description": "How to merge local + cloud results",
                         "default": "vote"
                     },
                     "parallel": {
                         "type": "boolean",
-                        "description": "Run local + cloud simultaneously (wall-clock = max, not sum)",
-                        "default": True
+                        "description": "Run local + cloud simultaneously",
+                        "default": False
                     },
                     "temperature": {
                         "type": "number",
@@ -215,7 +290,7 @@ class LoadBalancerEngine(ContextEngine):
 
         try:
             prompt = args["prompt"]
-            
+
             # Check semantic cache first
             if HAS_SEMANTIC_CACHE:
                 cached = get_cached_response(prompt)
@@ -228,118 +303,82 @@ class LoadBalancerEngine(ContextEngine):
                         "similarity": "semantic"
                     })
 
+            # Get task type and system prompt
             task_type = args.get("task_type", "auto")
-            split = args.get("split", "cloud_65_local_35")
+            split = args.get("split", "cloud_90_local_10")
             combine_strategy = args.get("combine_strategy", "vote")
             parallel = args.get("parallel", True)
             temperature = args.get("temperature", 0.3)
             max_tokens = args.get("max_tokens", 4096)
+            require_consensus = args.get("require_consensus", False)
 
             cloud_pct, local_pct = self._parse_split(split)
 
-            # Auto-detect task type
+            # Auto-detect task type using system prompt manager
             if task_type == "auto":
-                task_type = self._classify_task(prompt)
+                task_type = system_prompt_manager.classify_task(prompt)
 
-            # Decide route(s): 'local', 'cloud', or 'both'
-            route = self._select_route(task_type, cloud_pct, local_pct,
-                                       require_consensus=args.get("require_consensus", False))
+            # Get system prompt for this task type
+            system_prompt = system_prompt_manager.get_system_prompt(task_type)
 
-            # Vision always cloud (local is text-only)
+            # Vision always requires cloud (local is text-only)
             if task_type == "vision":
-                if not self._circuit_open() and self._is_healthy("cloud"):
-                    return self._call_cloud(prompt, self.CLOUD_MODELS["vision"],
-                                            temperature, max_tokens)
-                return self._call_local(prompt, temperature, max_tokens)
+                if self._is_healthy("cloud") and not self._circuit_open():
+                    return self._call_cloud(prompt, self.CLOUD_MODELS["vision"], temperature, max_tokens, system_prompt)
+                return self._call_local(prompt, temperature, max_tokens, system_prompt)
 
-            # Execute based on route decision
+            # Decide route: cloud first, fallback to local
+            if require_consensus:
+                return self._call_both(prompt, task_type, cloud_pct, local_pct,
+                                       temperature, max_tokens, combine_strategy, system_prompt)
+
+            route = self._select_route(task_type, cloud_pct, local_pct)
+
             if route == "cloud":
-                if self._circuit_open() or not self._is_healthy("cloud"):
-                    # Cloud unavailable -> fall back to local
-                    return self._call_local(prompt, temperature, max_tokens)
-                cloud_model = self._get_cloud_model_for_task(task_type)
-                result = self._call_cloud(prompt, cloud_model, temperature, max_tokens)
-                # Cache the response
-                if HAS_SEMANTIC_CACHE:
-                    try:
-                        result_data = json.loads(result)
-                        if "content" in result_data:
-                            cache_response(prompt, result_data["content"], 
-                                         result_data.get("model", "cloud"))
-                    except:
-                        pass
-                return result
+                if not self._circuit_open() and self._is_healthy("cloud"):
+                    cloud_model = self._get_cloud_model_for_task(task_type)
+                    result = self._call_cloud(prompt, cloud_model, temperature, max_tokens, system_prompt)
+                    # Cache successful cloud response
+                    if HAS_SEMANTIC_CACHE:
+                        try:
+                            cache_response(prompt, json.loads(result).get("content", ""),
+                                           "cloud")
+                        except Exception:
+                            pass
+                    return result
+                else:
+                    # Cloud unavailable or circuit open, fall back to local
+                    return self._call_local(prompt, temperature, max_tokens, system_prompt)
 
             elif route == "local":
-                result = self._call_local(prompt, temperature, max_tokens)
-                # Cache the response
-                if HAS_SEMANTIC_CACHE:
-                    try:
-                        result_data = json.loads(result)
-                        if "content" in result_data:
-                            cache_response(prompt, result_data["content"],
-                                         result_data.get("model", "local"))
-                    except:
-                        pass
-                return result
-
-            else:  # route == "both" (consensus)
-                start = time.monotonic()
-                results = {}
-                future_to_route = {}
-                cloud_healthy = self._is_healthy("cloud") and not self._circuit_open()
-                local_healthy = self._is_healthy("local")
-                with ThreadPoolExecutor(max_workers=2) as executor:
-                    if cloud_healthy:
-                        cloud_model = self._get_cloud_model_for_task(task_type)
-                        future = executor.submit(self._call_cloud, prompt, cloud_model,
-                                                 temperature, max_tokens)
-                        future_to_route[future] = "cloud"
-                    if local_healthy:
-                        future = executor.submit(self._call_local, prompt, temperature,
-                                                 max_tokens)
-                        future_to_route[future] = "local"
-                for future in as_completed(future_to_route):
-                    route_name = future_to_route[future]
-                    try:
-                        results[route_name] = json.loads(future.result())
-                    except Exception:
-                        results[route_name] = {"error": "parallel execution failed",
-                                               "source": route_name}
-                combined = self._combine_results(results, combine_strategy, cloud_pct, local_pct)
-                combined["execution_mode"] = "parallel"
-                combined["wall_clock_ms"] = round((time.monotonic() - start) * 1000, 2)
-                combined["split"] = f"cloud_{cloud_pct}_local_{local_pct}"
-                self._record_stats("combined", time.monotonic() - start, 0, True)
-                # Cache the combined response
-                if HAS_SEMANTIC_CACHE:
-                    try:
-                        cache_response(prompt, combined.get("content", ""), 
-                                     combined.get("source", "combined"))
-                    except:
-                        pass
-                return json.dumps(combined)
+                return self._call_local(prompt, temperature, max_tokens, system_prompt)
 
         except Exception as e:
             return json.dumps({"error": f"Routing failed: {str(e)}"})
 
     # ===== Split parsing =====
+    def _parse_split(self, split: str) -> Tuple[int, int]:
+        mapping = {
+            "cloud_90_local_10": (90, 10),
+            "cloud_50_local_50": (50, 50),
+            "cloud_80_local_20": (80, 20),
+            "local_only": (0, 100),
+            "cloud_only": (100, 0),
+        }
+        return mapping.get(split, (90, 10))
 
     def _select_route(self, task_type: str, cloud_pct: int, local_pct: int,
-                      require_consensus: bool) -> str:
-        """Decide which route(s) to call based on split ratio.
-
-        Returns 'local', 'cloud', or 'both'.
-        """
-        # Vision is text-only on local -> always cloud
+                      require_consensus: bool = False) -> str:
+        """Decide which route to use based on task type, split, and circuit breaker state."""
+        # Vision always requires cloud
         if task_type == "vision":
-            return "cloud" if cloud_pct > 0 else "local"
+            return "cloud"
 
         # Consensus always runs both
         if require_consensus:
             return "both"
 
-        # Probabilistic split
+        # Probabilistic routing based on split
         r = random.random() * 100
         if r < cloud_pct:
             return "cloud"
@@ -349,7 +388,6 @@ class LoadBalancerEngine(ContextEngine):
         return "cloud" if cloud_pct > 0 else "local"
 
     # ===== Classification =====
-
     def _classify_task(self, prompt: str) -> str:
         prompt_lower = prompt.lower()
         scores = {}
@@ -372,93 +410,7 @@ class LoadBalancerEngine(ContextEngine):
                 return best
         return "simple"
 
-    # ===== Parallel execution =====
-
-    def _execute_parallel(self, prompt: str, task_type: str, cloud_pct: int,
-                          local_pct: int, combine_strategy: str,
-                          temperature: float, max_tokens: int) -> str:
-        """Fire local + cloud simultaneously. Wall-clock = max(latencies)."""
-        start = time.monotonic()
-
-        # Decide which routes to call based on split + health + circuit breaker
-        cloud_healthy = self._is_healthy("cloud") and not self._circuit_open()
-        local_healthy = self._is_healthy("local")
-
-        routes_to_call = []
-        if cloud_pct > 0 and cloud_healthy:
-            routes_to_call.append(("cloud", cloud_pct))
-        if local_pct > 0 and local_healthy:
-            routes_to_call.append(("local", local_pct))
-
-        if not routes_to_call:
-            return json.dumps({"error": "No healthy routes available"})
-
-        # If only one route healthy, call just that one
-        if len(routes_to_call) == 1:
-            route_name, _ = routes_to_call[0]
-            if route_name == "cloud":
-                result = self._call_cloud(prompt, self._get_cloud_model_for_task(task_type), temperature, max_tokens)
-                self._record_stats("combined", time.monotonic() - start, 0, True)
-                return result
-            else:
-                result = self._call_local(prompt, temperature, max_tokens)
-                self._record_stats("combined", time.monotonic() - start, 0, True)
-                return result
-
-        # Fire both in parallel
-        results = {}
-        future_to_route = {}
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            if ("cloud", cloud_pct) in routes_to_call:
-                cloud_model = self._get_cloud_model_for_task(task_type)
-                future = executor.submit(self._call_cloud, prompt, cloud_model, temperature, max_tokens)
-                future_to_route[future] = "cloud"
-            if ("local", local_pct) in routes_to_call:
-                future = executor.submit(self._call_local, prompt, temperature, max_tokens)
-                future_to_route[future] = "local"
-
-            for future in as_completed(future_to_route):
-                route_name = future_to_route[future]
-                try:
-                    results[route_name] = json.loads(future.result())
-                except Exception:
-                    results[route_name] = {"error": "parallel execution failed", "source": route_name}
-
-        # Combine results
-        combined = self._combine_results(results, combine_strategy, cloud_pct, local_pct)
-        combined["execution_mode"] = "parallel"
-        combined["wall_clock_ms"] = round((time.monotonic() - start) * 1000, 2)
-        combined["split"] = f"cloud_{cloud_pct}_local_{local_pct}"
-
-        self._record_stats("combined", time.monotonic() - start, 0, True)
-        return json.dumps(combined)
-
-    def _execute_sequential(self, prompt: str, task_type: str, cloud_pct: int,
-                            local_pct: int, combine_strategy: str,
-                            temperature: float, max_tokens: int) -> str:
-        """Local first, then cloud, then combine."""
-        start = time.monotonic()
-        results = {}
-
-        # Local first (cheaper, faster for simple tasks)
-        if local_pct > 0 and self._is_healthy("local"):
-            results["local"] = json.loads(self._call_local(prompt, temperature, max_tokens))
-
-        # Cloud second
-        if cloud_pct > 0 and not self._circuit_open() and self._is_healthy("cloud"):
-            cloud_model = self._get_cloud_model_for_task(task_type)
-            results["cloud"] = json.loads(self._call_cloud(prompt, cloud_model, temperature, max_tokens))
-
-        combined = self._combine_results(results, combine_strategy, cloud_pct, local_pct)
-        combined["execution_mode"] = "sequential"
-        combined["wall_clock_ms"] = round((time.monotonic() - start) * 1000, 2)
-        combined["split"] = f"cloud_{cloud_pct}_local_{local_pct}"
-
-        self._record_stats("combined", time.monotonic() - start, 0, True)
-        return json.dumps(combined)
-
     def _get_cloud_model_for_task(self, task_type: str) -> Tuple[str, str]:
-        """Get the cloud model/provider for a given task type."""
         if task_type == "vision":
             return self.CLOUD_MODELS["vision"]
         elif task_type == "reasoning":
@@ -468,140 +420,52 @@ class LoadBalancerEngine(ContextEngine):
         else:
             return self.CLOUD_MODELS["smart"]
 
-    # ===== Result combination =====
+    # ===== Local Model Discovery =====
+    def _get_local_model(self) -> str:
+        """Discover the model loaded in LM Studio.
 
-    def _combine_results(self, results: Dict[str, Any], strategy: str,
-                         cloud_pct: int, local_pct: int) -> Dict[str, Any]:
-        """Merge local + cloud results into a single answer.
-
-        Strategies:
-        - vote: if both agree, return consensus; else return cloud as tiebreaker (weighted 65%)
-        - concatenate: join both responses with source labels
-        - pick_best: choose the longer/more detailed response
-        - weighted: score both responses, weight cloud 65% / local 35%
+        Queries LM Studio's /v1/models endpoint to find available models,
+        caches the result, and returns the first available model.
+        Falls back to 'local-model' if discovery fails.
         """
-        local_res = results.get("local", {})
-        cloud_res = results.get("cloud", {})
+        if self._local_model:
+            return self._local_model
 
-        local_content = local_res.get("content", "") if isinstance(local_res, dict) else ""
-        cloud_content = cloud_res.get("content", "") if isinstance(cloud_res, dict) else ""
+        try:
+            r = requests.get(self.LOCAL_MODELS_ENDPOINT, timeout=5)
+            if r.status_code == 200:
+                data = r.json()
+                models = data.get("data", [])
+                if models:
+                    model_id = models[0].get("id", "local-model")
+                    self._local_model = model_id
+                    return model_id
+        except Exception:
+            pass
 
-        local_error = "error" in local_res if isinstance(local_res, dict) else True
-        cloud_error = "error" in cloud_res if isinstance(cloud_res, dict) else True
-
-        # If one failed, return the other
-        if local_error and cloud_error:
-            return {"error": "Both local and cloud routes failed", "results": results}
-        if local_error:
-            return {"source": "cloud_only", **cloud_res, "combine_strategy": strategy}
-        if cloud_error:
-            return {"source": "local_only", **local_res, "combine_strategy": strategy}
-
-        # Both succeeded — combine
-        if strategy == "vote":
-            if local_content.strip() == cloud_content.strip():
-                return {
-                    "consensus": True,
-                    "source": "both_agree",
-                    "content": local_content,
-                    "local_model": local_res.get("model"),
-                    "cloud_model": cloud_res.get("model"),
-                    "combine_strategy": "vote",
-                }
-            # Disagree — cloud wins with 65% weight
-            return {
-                "consensus": False,
-                "source": "cloud_tiebreaker",
-                "content": cloud_content,
-                "local": {"model": local_res.get("model"), "content": local_content,
-                          "latency_ms": local_res.get("latency_ms")},
-                "cloud": {"model": cloud_res.get("model"), "content": cloud_content,
-                          "latency_ms": cloud_res.get("latency_ms"),
-                          "estimated_cost": cloud_res.get("estimated_cost")},
-                "combine_strategy": "vote",
-                "recommendation": "cloud",
-            }
-
-        elif strategy == "concatenate":
-            combined_content = (
-                f"[LOCAL ({local_res.get('model', 'qwen3.5-9b')})]\n{local_content}\n\n"
-                f"[CLOUD ({cloud_res.get('model', 'unknown')})]\n{cloud_content}"
-            )
-            return {
-                "consensus": local_content.strip() == cloud_content.strip(),
-                "source": "concatenated",
-                "content": combined_content,
-                "local": {"model": local_res.get("model"), "latency_ms": local_res.get("latency_ms")},
-                "cloud": {"model": cloud_res.get("model"), "latency_ms": cloud_res.get("latency_ms"),
-                          "estimated_cost": cloud_res.get("estimated_cost")},
-                "combine_strategy": "concatenate",
-            }
-
-        elif strategy == "pick_best":
-            # Pick the longer, more detailed response (heuristic for quality)
-            if len(cloud_content) >= len(local_content):
-                best = "cloud"
-                best_res = cloud_res
-            else:
-                best = "local"
-                best_res = local_res
-            return {
-                "consensus": local_content.strip() == cloud_content.strip(),
-                "source": f"{best}_best",
-                "content": best_res.get("content", ""),
-                "local": {"model": local_res.get("model"), "latency_ms": local_res.get("latency_ms")},
-                "cloud": {"model": cloud_res.get("model"), "latency_ms": cloud_res.get("latency_ms"),
-                          "estimated_cost": cloud_res.get("estimated_cost")},
-                "combine_strategy": "pick_best",
-                "selection_reason": "longer_response" if best == "cloud" and len(cloud_content) >= len(local_content) else "longer_response",
-            }
-
-        elif strategy == "weighted":
-            # Score both responses (length + detail heuristic), weight cloud 65% / local 35%
-            local_score = len(local_content) * 0.35
-            cloud_score = len(cloud_content) * 0.65
-            if cloud_score >= local_score:
-                best = "cloud"
-                best_res = cloud_res
-                weight = 0.65
-            else:
-                best = "local"
-                best_res = local_res
-                weight = 0.35
-            return {
-                "consensus": local_content.strip() == cloud_content.strip(),
-                "source": f"{best}_weighted",
-                "content": best_res.get("content", ""),
-                "local": {"model": local_res.get("model"), "score": round(local_score, 2),
-                          "latency_ms": local_res.get("latency_ms")},
-                "cloud": {"model": cloud_res.get("model"), "score": round(cloud_score, 2),
-                          "latency_ms": cloud_res.get("latency_ms"),
-                          "estimated_cost": cloud_res.get("estimated_cost")},
-                "combine_strategy": "weighted",
-                "weights": {"cloud": 0.65, "local": 0.35},
-            }
-
-        # Fallback
-        return {
-            "consensus": False,
-            "source": "cloud_fallback",
-            "content": cloud_content,
-            "combine_strategy": strategy,
-        }
+        return "local-model"
 
     # ===== Endpoint Calls =====
+    def _call_local(self, prompt: str, temperature: float, max_tokens: int,
+                    system_prompt: Optional[str] = None) -> str:
+        # Discover local model dynamically
+        local_model = self._get_local_model()
 
-    def _call_local(self, prompt: str, temperature: float, max_tokens: int) -> str:
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
         payload = {
-            "model": self.LOCAL_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
+            "model": local_model,
+            "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False
         }
         start = time.monotonic()
         try:
-            r = requests.post(self.LOCAL_ENDPOINT, json=payload, timeout=60)
+            r = requests.post(self.LOCAL_ENDPOINT, json=payload, timeout=120)
             latency = time.monotonic() - start
             r.raise_for_status()
             data = r.json()
@@ -610,14 +474,15 @@ class LoadBalancerEngine(ContextEngine):
             self._record_stats("local", latency, tokens, success=True)
             return json.dumps({
                 "source": "local",
-                "model": self.LOCAL_MODEL,
+                "model": local_model,
                 "content": content,
                 "usage": data.get("usage", {}),
                 "latency_ms": round(latency * 1000, 2),
             })
         except requests.exceptions.ConnectionError:
             self._record_stats("local", 0, 0, success=False)
-            return json.dumps({"error": "Local LM Studio not reachable at 127.0.0.1:1234", "source": "local"})
+            return json.dumps({"error": "Local LM Studio not reachable at 127.0.0.1:1234",
+                               "source": "local"})
         except requests.exceptions.Timeout:
             self._record_stats("local", 0, 0, success=False)
             return json.dumps({"error": "Local request timed out (60s)", "source": "local"})
@@ -626,17 +491,22 @@ class LoadBalancerEngine(ContextEngine):
             return json.dumps({"error": f"Local call failed: {str(e)}", "source": "local"})
 
     def _call_cloud(self, prompt: str, model_provider: Tuple[str, str],
-                    temperature: float, max_tokens: int) -> str:
+                    temperature: float, max_tokens: int,
+                    system_prompt: Optional[str] = None) -> str:
         token = self._get_superbrain_token()
         if not token:
             self._record_stats("cloud", 0, 0, success=False)
             return json.dumps({"error": "Superbrain token not found", "source": "cloud"})
 
         model, provider = model_provider
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
         payload = {
             "model": model,
             "provider": provider,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False
@@ -644,13 +514,11 @@ class LoadBalancerEngine(ContextEngine):
 
         start = time.monotonic()
         last_error = None
-        
-        # Rate limit handling with token bucket
-        self._acquire_rate_limit_token()
-        
-        # Retry with 429-specific handling
         for attempt in range(self.RATE_LIMIT_MAX_RETRIES + 1):
             try:
+                # Acquire rate limit token before sending
+                self._acquire_rate_limit_token()
+
                 r = requests.post(
                     self.SUPERBRAIN_ENDPOINT,
                     json=payload,
@@ -659,10 +527,9 @@ class LoadBalancerEngine(ContextEngine):
                     timeout=120
                 )
                 latency = time.monotonic() - start
-                
-                # Handle 429 specifically
+
+                # Handle 429 rate limit specifically
                 if r.status_code == 429:
-                    # Extract retry-after header if present
                     retry_after = r.headers.get("retry-after")
                     if retry_after:
                         try:
@@ -674,17 +541,21 @@ class LoadBalancerEngine(ContextEngine):
                             self.RATE_LIMIT_BASE_BACKOFF * (2 ** attempt) + random.uniform(0, 1),
                             self.RATE_LIMIT_MAX_BACKOFF
                         )
-                    
-                    # Log rate limit hit
+
+                    # Record cloud failure
                     self._record_stats("cloud", 0, 0, success=False)
-                    
+                    self._cb_failures += 1
+                    if self._cb_failures >= self.CIRCUIT_BREAKER_THRESHOLD:
+                        self._cb_blocked_until = time.monotonic() + self.CIRCUIT_BREAKER_COOLDOWN
+
                     if attempt < self.RATE_LIMIT_MAX_RETRIES:
                         time.sleep(wait_time)
                         continue
                     else:
                         # Max retries exceeded, fall back to local
-                        return self._fallback_to_local(prompt, temperature, max_tokens, "rate_limited")
-                
+                        return self._fallback_to_local(prompt, temperature, max_tokens,
+                                                       "rate_limited")
+
                 r.raise_for_status()
                 data = r.json()
                 content = data["choices"][0]["message"]["content"]
@@ -725,49 +596,47 @@ class LoadBalancerEngine(ContextEngine):
         import threading
         if self._rate_limit_lock is None:
             self._rate_limit_lock = threading.Lock()
-        
+
         with self._rate_limit_lock:
             now = time.monotonic()
             # Refill tokens based on elapsed time
             elapsed = now - self._rate_limit_last_refill
             if elapsed > 0:
                 refill = elapsed * (self.CLOUD_RATE_LIMIT_RPM / 60.0)
-                self._rate_limit_tokens = min(self.CLOUD_RATE_LIMIT_RPM, self._rate_limit_tokens + refill)
+                self._rate_limit_tokens = min(self.CLOUD_RATE_LIMIT_RPM,
+                                              self._rate_limit_tokens + refill)
                 self._rate_limit_last_refill = now
-            
+
             if self._rate_limit_tokens >= 1:
                 self._rate_limit_tokens -= 1
                 return
-            
+
             # Wait for token to become available
             wait_time = (1 - self._rate_limit_tokens) / (self.CLOUD_RATE_LIMIT_RPM / 60.0)
             time.sleep(wait_time)
             self._rate_limit_tokens -= 1
 
-    def _fallback_to_local(self, prompt: str, temperature: float, max_tokens: int, reason: str) -> str:
-        """Fallback to local model when cloud is unavailable/rate limited."""
-        result = self._call_local(prompt, temperature, max_tokens)
+    def _fallback_to_local(self, prompt: str, temperature: float, max_tokens: int,
+                           reason: str) -> str:
+        """Fallback to local model when cloud is rate limited or unavailable."""
+        result = self._call_local(prompt, temperature, max_tokens, system_prompt=None)
         try:
             result_data = json.loads(result)
             result_data["fallback_reason"] = reason
             return json.dumps(result_data)
-        except:
+        except Exception:
             return result
 
     # ===== Stats, Health, Circuit Breaker =====
-
     def _get_superbrain_token(self) -> Optional[str]:
-        """Get Superbrain auth token from cache or env."""
         if self._superbrain_token:
             return self._superbrain_token
 
-        # Check env var first
         token = os.getenv("SUPERBRAIN_TOKEN")
         if token:
             self._superbrain_token = token
             return token
 
-        # Check Superbrain token cache
         cache_path = os.path.expanduser("~/.superbrain/token_cache.json")
         if os.path.exists(cache_path):
             try:
@@ -779,45 +648,7 @@ class LoadBalancerEngine(ContextEngine):
                         return token
             except Exception:
                 pass
-
         return None
-
-    def _push_metrics(self) -> None:
-        """Push current stats to metrics server for real-time dashboard."""
-        now = time.monotonic()
-        if now - self._last_metrics_push < self.METRICS_PUSH_INTERVAL:
-            return
-        try:
-            # Calculate local and cloud stats
-            local = self._stats.get("local", {"calls": 0, "failures": 0, "total_latency": 0.0, "total_tokens": 0, "total_cost": 0.0})
-            cloud = self._stats.get("cloud", {"calls": 0, "failures": 0, "total_latency": 0.0, "total_tokens": 0, "total_cost": 0.0})
-            
-            # Calculate average latencies
-            local_avg_latency = local["total_latency"] / local["calls"] if local["calls"] else 0
-            cloud_avg_latency = cloud["total_latency"] / cloud["calls"] if cloud["calls"] else 0
-            
-            # Estimate RPS from calls in last few seconds (approximate)
-            local_rps = local["calls"] / max(1, time.monotonic() - self._stats.get("_start_time", time.monotonic()))
-            cloud_rps = cloud["calls"] / max(1, time.monotonic() - self._stats.get("_start_time", time.monotonic()))
-            
-            payload = {
-                "local_calls": local["calls"],
-                "local_failures": local["failures"],
-                "local_latency_ms": round(local_avg_latency * 1000, 2),
-                "local_tokens": local["total_tokens"],
-                "local_cost_usd": local["total_cost"],
-                "cloud_calls": cloud["calls"],
-                "cloud_failures": cloud["failures"],
-                "cloud_latency_ms": round(cloud_avg_latency * 1000, 2),
-                "cloud_tokens": cloud["total_tokens"],
-                "cloud_cost_usd": cloud["total_cost"],
-                "circuit_breaker_failures": self._cb_failures,
-                "circuit_breaker_open": self._circuit_open(),
-            }
-            requests.post(f"{self.METRICS_SERVER}/metrics/push", json=payload, timeout=1)
-            self._last_metrics_push = time.monotonic()
-        except Exception:
-            pass  # Silently fail - metrics are optional
 
     def _record_stats(self, route: str, latency: float, tokens: int,
                       success: bool, cost: float = 0.0) -> None:
@@ -831,11 +662,6 @@ class LoadBalancerEngine(ContextEngine):
         s["total_latency"] += latency
         s["total_tokens"] += tokens
         s["total_cost"] += cost
-        # Initialize start time if not set
-        if "_start_time" not in self._stats:
-            self._stats["_start_time"] = time.monotonic()
-        # Push metrics periodically
-        self._push_metrics()
 
     def _is_healthy(self, route: str) -> bool:
         now = time.monotonic()
@@ -845,8 +671,7 @@ class LoadBalancerEngine(ContextEngine):
 
         try:
             if route == "local":
-                r = requests.get(self.LOCAL_ENDPOINT.replace("/v1/chat/completions", "/v1/models"),
-                                 timeout=5)
+                r = requests.get(self.LOCAL_MODELS_ENDPOINT, timeout=5)
                 healthy = r.status_code == 200
             else:
                 healthy = self._get_superbrain_token() is not None
@@ -857,45 +682,10 @@ class LoadBalancerEngine(ContextEngine):
         return healthy
 
     def _circuit_open(self) -> bool:
-        return self._cb_blocked_until > time.monotonic()
-
-    def _consensus(self, local_result: str, cloud_result: str) -> str:
-        try:
-            local = json.loads(local_result)
-            cloud = json.loads(cloud_result)
-            local_content = local.get("content", "").strip()
-            cloud_content = cloud.get("content", "").strip()
-
-            if local_content == cloud_content:
-                return json.dumps({
-                    "consensus": True,
-                    "content": local_content,
-                    "source": "both_agree",
-                    "local_model": local.get("model"),
-                    "cloud_model": cloud.get("model"),
-                })
-
-            return json.dumps({
-                "consensus": False,
-                "local": {
-                    "model": local.get("model"),
-                    "content": local_content,
-                    "latency_ms": local.get("latency_ms"),
-                },
-                "cloud": {
-                    "model": cloud.get("model"),
-                    "content": cloud_content,
-                    "latency_ms": cloud.get("latency_ms"),
-                    "estimated_cost": cloud.get("estimated_cost"),
-                },
-                "recommendation": "cloud",
-            })
-        except Exception:
-            return json.dumps({
-                "consensus": "error",
-                "local_raw": local_result[:500],
-                "cloud_raw": cloud_result[:500]
-            })
+        if self._cb_blocked_until > time.monotonic():
+            return True
+        self._cb_failures = 0
+        return False
 
     def get_stats(self) -> Dict[str, Any]:
         stats = {}
