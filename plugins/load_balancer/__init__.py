@@ -6,6 +6,7 @@ import time
 import random
 import requests
 import threading
+import subprocess
 from typing import Dict, Any, Optional, List, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from agent.context_engine import ContextEngine
