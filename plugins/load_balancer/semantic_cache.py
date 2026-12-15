@@ -74,9 +74,9 @@ class SemanticCache:
     Stores: prompt_hash -> (response, model_used, timestamp, prompt_text)
     """
 
-    def __init__(self, db_path: str = "~/.cache/semantic_cache.db",
-                 similarity_threshold: float = 0.70,
-                 max_entries: int = 10000,
+    def __init__(self, db_path: str = "~/.cache/semantic_cache.db", 
+                 similarity_threshold: float = 0.80,
+                 max_entries: int = 14000,
                  ttl_seconds: int = 86400 * 30):  # 30 days
         self.db_path = Path(db_path).expanduser()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
