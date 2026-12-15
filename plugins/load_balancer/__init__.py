@@ -1,4 +1,4 @@
-"""Load Balancer Context Engine - Cloud-first with local fallback on rate limit."""
+"""Load Balancer Context Engine - Routes requests between local LM Studio and cloud AI via Superbrain."""
 
 import os
 import json
@@ -6,17 +6,18 @@ import time
 import random
 import requests
 import threading
-import subprocess
 from typing import Dict, Any, Optional, List, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from agent.context_engine import ContextEngine
 
+# Semantic cache
 try:
     from plugins.load_balancer.semantic_cache import get_cached_response, cache_response, get_cache_stats
     HAS_SEMANTIC_CACHE = True
 except ImportError:
     HAS_SEMANTIC_CACHE = False
 
+# System prompt manager
 try:
     from plugins.load_balancer.system_prompt_manager import system_prompt_manager
     HAS_SYSTEM_PROMPT_MANAGER = True
@@ -26,7 +27,7 @@ except ImportError:
 
 
 class LoadBalancerEngine(ContextEngine):
-    """Cloud-first load balancer with local fallback on rate limit."""
+    """Routes requests between local LM Studio and cloud AI via Superbrain API."""
 
     name = "load_balancer"
 
@@ -44,7 +45,10 @@ class LoadBalancerEngine(ContextEngine):
     DEFAULT_CLOUD_PERCENT = 90
     DEFAULT_LOCAL_PERCENT = 10
 
-    COST_PER_1K_TOKENS = {"local": 0.0, "cloud": 0.002}
+    COST_PER_1K_TOKENS = {
+        "local": 0.0,
+        "cloud": 0.002,
+    }
 
     CIRCUIT_BREAKER_THRESHOLD = 3
     CIRCUIT_BREAKER_COOLDOWN = 30
@@ -231,29 +235,11 @@ class LoadBalancerEngine(ContextEngine):
             if route == "cloud":
                 if not self._circuit_open() and self._is_healthy("cloud"):
                     cloud_model = self._get_cloud_model_for_task(task_type)
-                    result = self._call_cloud(prompt, cloud_model, temperature, max_tokens, system_prompt)
-                    if HAS_SEMANTIC_CACHE:
-                        try:
-                            cache_response(prompt, json.loads(result).get("content", ""), "cloud")
-                        except Exception:
-                            pass
-                    return result
-                else:
-                    return self._call_local(prompt, temperature, max_tokens, system_prompt)
+                    return self._call_cloud(prompt, cloud_model, temperature, max_tokens, system_prompt)
+                return self._call_local(prompt, temperature, max_tokens, system_prompt)
 
             elif route == "local":
-                local_result = self._call_local(prompt, temperature, max_tokens, system_prompt)
-                if not self._circuit_open() and self._is_healthy("cloud"):
-                    try:
-                        local_data = json.loads(local_result)
-                        local_content = local_data.get("content", "")
-                        confidence = self._check_confidence(prompt, local_content)
-                        if confidence < self.CONFIDENCE_THRESHOLD:
-                            cloud_model = self._get_cloud_model_for_task(task_type)
-                            return self._call_cloud(prompt, cloud_model, temperature, max_tokens, system_prompt)
-                    except Exception:
-                        pass
-                return local_result
+                return self._call_local(prompt, temperature, max_tokens, system_prompt)
 
         except Exception as e:
             return json.dumps({"error": f"Routing failed: {str(e)}"})
@@ -525,7 +511,7 @@ class LoadBalancerEngine(ContextEngine):
             "i don't know for sure",
             "i am not sure about", "i'm not sure about",
         ]
-        low_conf_count = sum(1 for kw in low_confidence_words if kw in local_content)
+        low_conf_count = sum(1 for kw in low_confidence_words if kw in content_lower)
         score -= low_conf_count * 0.25
         if len(words) > 3:
             unique_words = set(words)
