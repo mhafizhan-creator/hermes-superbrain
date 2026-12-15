@@ -8,6 +8,7 @@ Architecture:
 - Circuit breaker prevents hammering cloud when rate-limited
 - Local model uses whatever is loaded in LM Studio (no hardcoding)
 - System prompt routing based on task type for better quality
+- Confidence scoring: if local model output lacks confidence, fall back to cloud
 """
 
 import os
@@ -83,6 +84,9 @@ class LoadBalancerEngine(ContextEngine):
     RATE_LIMIT_LOCAL_DURATION = 30.0  # Stay on local for 30 seconds
     _rate_limit_local_until: float = 0.0
 
+    # Confidence scoring for local responses
+    CONFIDENCE_THRESHOLD = 0.70  # Below this, try cloud instead
+
     # Metrics push interval
     METRICS_PUSH_INTERVAL = 2.0
     _last_metrics_push: float = 0.0
@@ -97,85 +101,13 @@ class LoadBalancerEngine(ContextEngine):
         "reasoning": {
             "keywords": ["design", "architecture", "protocol", "algorithm", "prove",
                         "derive", "complex", "multi-step", "reasoning", "analyze",
-                        "synthesize", "evaluate", "compare", "trade-off",
-                        "explain", "why", "how", "what", "design", "architecture",
-                        "philosophy", "logic", "deduce", "infer", "conclude",
-                        "explain why", "why does", "how does", "how to",
-                        "algorithm", "data structure", "sort", "search", "graph",
-                        "tree", "node", "linked list", "heap", "stack", "queue",
-                        "optimization", "performance", "scalability",
-                        "scalable", "scalability", "distributed", "distributed",
-                        "consensus", "consensus", "consensus",
-                        "fault tolerance", "fault tolerance", "fault tolerance",
-                        "availability", "availability", "availability",
-                        "consistency", "consistency", "consistency",
-                        "partition tolerance", "partition tolerance", "partition tolerance",
-                        "CAP theorem", "CAP theorem", "CAP theorem",
-                        "Paxos", "Paxos", "Paxos",
-                        "Raft", "Raft", "Raft",
-                        "Zab", "Zab", "Zab",
-                        "Viewstamped Replication", "Viewstamped Replication",
-                        "Chubby", "Chubby", "Chubby",
-                        "Spanner", "Spanner", "Spanner",
-                        "CockroachDB", "CockroachDB", "CockroachDB",
-                        "etcd", "etcd", "etcd",
-                        "ZooKeeper", "ZooKeeper", "ZooKeeper"],
+                        "synthesize", "evaluate", "compare", "trade-off"],
             "weight": 1.0,
         },
         "coding": {
             "keywords": ["code", "function", "class", "api", "debug", "refactor",
                         "implement", "script", "program", "syntax", "library", "module",
-                        "package", "framework", "bug", "error", "exception",
-                        "python", "javascript", "javascript", "html", "css",
-                        "json", "sql", "database", "query", "sql query",
-                        "rest api", "restful", "endpoint", "endpoint",
-                        "dependency", "library", "module", "import",
-                        "export", "npm", "pip", "install", "compile", "build",
-                        "test", "unit test", "unit testing", "debug", "debugging",
-                        "bug fix", "bugfix", "error handling", "exception handling",
-                        "type error", "syntax error", "runtime error",
-                        "logic error", "runtime error", "null pointer",
-                        "segmentation fault", "memory leak", "memory management",
-                        "performance optimization", "optimization",
-                        "code review", "code review", "code review",
-                        "best practice", "best practices", "coding standard",
-                        "coding standards", "code style", "code style",
-                        "clean code", "refactoring", "refactor",
-                        "design pattern", "design patterns",
-                        "software architecture", "architecture",
-                        "system design", "system design",
-                        "microservice", "microservices",
-                        "serverless", "serverless",
-                        "container", "container", "docker", "docker",
-                        "kubernetes", "kubernetes", "kubernetes",
-                        "orchestration", "orchestration", "orchestration",
-                        "ci/cd", "ci/cd", "ci/cd",
-                        "deployment", "deployment", "deployment",
-                        "devops", "devops", "devops",
-                        "github", "github", "github",
-                        "git", "git", "git",
-                        "version control", "version control",
-                        "branching", "branching", "merge", "merge",
-                        "pull request", "pull request", "pull request",
-                        "code review", "code review", "code review",
-                        "unit test", "unit testing", "unit testing",
-                        "integration test", "integration testing",
-                        "end-to-end test", "end-to-end test",
-                        "automation", "automation",
-                        "qa", "qa", "qa",
-                        "quality assurance", "quality assurance",
-                        "test case", "test case",
-                        "selenium", "selenium", "selenium",
-                        "cypress", "cypress", "cypress",
-                        "pytest", "pytest", "pytest",
-                        "unittest", "unittest", "unittest",
-                        "jest", "jest", "jest",
-                        "mocha", "mocha", "mocha",
-                        "jasmine", "jasmine", "jasmine",
-                        "playwright", "playwright", "playwright",
-                        "karma", "karma", "karma",
-                        "gtest", "gtest", "gtest",
-                        "go test", "go test", "go test"],
+                        "package", "framework", "bug", "error", "exception"],
             "weight": 1.0,
         },
     }
@@ -303,7 +235,6 @@ class LoadBalancerEngine(ContextEngine):
                         "similarity": "semantic"
                     })
 
-            # Get task type and system prompt
             task_type = args.get("task_type", "auto")
             split = args.get("split", "cloud_90_local_10")
             combine_strategy = args.get("combine_strategy", "vote")
@@ -351,7 +282,20 @@ class LoadBalancerEngine(ContextEngine):
                     return self._call_local(prompt, temperature, max_tokens, system_prompt)
 
             elif route == "local":
-                return self._call_local(prompt, temperature, max_tokens, system_prompt)
+                local_result = self._call_local(prompt, temperature, max_tokens, system_prompt)
+                # Check confidence - if local is not confident and cloud is available, use cloud instead
+                if not self._circuit_open() and self._is_healthy("cloud"):
+                    try:
+                        local_data = json.loads(local_result)
+                        local_content = local_data.get("content", "")
+                        confidence = self._check_confidence(prompt, local_content)
+                        if confidence < self.CONFIDENCE_THRESHOLD:
+                            # Local model not confident, use cloud instead
+                            cloud_model = self._get_cloud_model_for_task(task_type)
+                            return self._call_cloud(prompt, cloud_model, temperature, max_tokens, system_prompt)
+                    except Exception:
+                        pass
+                return local_result
 
         except Exception as e:
             return json.dumps({"error": f"Routing failed: {str(e)}"})
@@ -448,24 +392,18 @@ class LoadBalancerEngine(ContextEngine):
     # ===== Endpoint Calls =====
     def _call_local(self, prompt: str, temperature: float, max_tokens: int,
                     system_prompt: Optional[str] = None) -> str:
-        # Discover local model dynamically
-        local_model = self._get_local_model()
-
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-
         payload = {
-            "model": local_model,
-            "messages": messages,
+            "model": self._get_local_model(),
+            "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False
         }
+        if system_prompt:
+            payload["messages"].insert(0, {"role": "system", "content": system_prompt})
         start = time.monotonic()
         try:
-            r = requests.post(self.LOCAL_ENDPOINT, json=payload, timeout=120)
+            r = requests.post(self.LOCAL_ENDPOINT, json=payload, timeout=60)
             latency = time.monotonic() - start
             r.raise_for_status()
             data = r.json()
@@ -474,7 +412,7 @@ class LoadBalancerEngine(ContextEngine):
             self._record_stats("local", latency, tokens, success=True)
             return json.dumps({
                 "source": "local",
-                "model": local_model,
+                "model": self._get_local_model(),
                 "content": content,
                 "usage": data.get("usage", {}),
                 "latency_ms": round(latency * 1000, 2),
@@ -514,7 +452,7 @@ class LoadBalancerEngine(ContextEngine):
 
         start = time.monotonic()
         last_error = None
-        for attempt in range(self.RATE_LIMIT_MAX_RETRIES + 1):
+        for attempt in range(self.MAX_RETRIES + 1):
             try:
                 # Acquire rate limit token before sending
                 self._acquire_rate_limit_token()
@@ -548,7 +486,7 @@ class LoadBalancerEngine(ContextEngine):
                     if self._cb_failures >= self.CIRCUIT_BREAKER_THRESHOLD:
                         self._cb_blocked_until = time.monotonic() + self.CIRCUIT_BREAKER_COOLDOWN
 
-                    if attempt < self.RATE_LIMIT_MAX_RETRIES:
+                    if attempt < self.MAX_RETRIES:
                         time.sleep(wait_time)
                         continue
                     else:
@@ -686,6 +624,76 @@ class LoadBalancerEngine(ContextEngine):
             return True
         self._cb_failures = 0
         return False
+
+    def _check_confidence(self, prompt: str, content: str) -> float:
+        """Score response confidence from 0.0 to 1.0.
+        
+        Returns 1.0 for high confidence, 0.0 for very unsure.
+        """
+        if not content or not content.strip():
+            return 0.0
+
+        text = (prompt + " " + content).lower()
+        content_lower = content.lower()
+        words = content_lower.split()
+        if not words:
+            return 0.0
+
+        score = 1.0
+
+        # Length penalty - very short responses are less confident
+        length = len(content.strip())
+        if length < 10:
+            score *= 0.3
+        elif length < 30:
+            score *= 0.6
+        elif length < 50:
+            score *= 0.8
+
+        # Hedging words penalty
+        hedging_words = [
+            "i think", "i believe", "i guess", "i suppose", "i assume",
+            "maybe", "perhaps", "probably", "might", "could", "could be",
+            "may", "may be", "can be", "could possibly", "might possibly",
+            "i am not sure", "i'm not sure", "i am not certain", "i'm not certain",
+            "i am unsure", "i'm unsure", "i don't know", "i don't know for sure",
+            "i am not sure about", "i'm not sure about",
+            "i don't really know", "i'm not really sure",
+            "it depends", "it depends on", "it might depend",
+            "possibly", "possibly not", "maybe not", "might not",
+            "could not", "could not be", "probably not",
+            "i think so", "i guess so",
+            "probably", "probably not",
+            "maybe yes", "maybe no",
+            "i would say", "i would guess",
+        ]
+        hedging_count = sum(1 for kw in hedging_words if kw in text)
+        score -= hedging_count * 0.15
+
+        # Low confidence indicators
+        low_confidence_words = [
+            "i don't know", "i am not sure", "i'm not sure",
+            "i am not certain", "i'm not certain",
+            "i am unsure", "i'm unsure",
+            "i don't know for sure",
+            "i am not sure about", "i'm not sure about",
+        ]
+        low_conf_count = sum(1 for kw in low_confidence_words if kw in text)
+        score -= low_conf_count * 0.25
+
+        # Repetition penalty
+        if len(words) > 3:
+            unique_words = set(words)
+            repetition_ratio = 1 - (len(unique_words) / len(words))
+            score -= repetition_ratio * 0.3
+
+        # Question words in response (model asking questions instead of answering)
+        question_words = ["what", "why", "how", "when", "where", "who"]
+        question_count = sum(1 for w in words if w in question_words)
+        if question_count > 2:
+            score -= 0.15
+
+        return max(0.0, min(1.0, score))
 
     def get_stats(self) -> Dict[str, Any]:
         stats = {}
