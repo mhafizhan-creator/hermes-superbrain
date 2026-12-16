@@ -139,6 +139,77 @@ class TestCodeVerifier:
         assert not r.passed
         assert "no test_code" in r.details
 
+    def test_prose_wrapped_code_passes(self):
+        """The ablation failure mode: correct code wrapped in markdown scaffolding."""
+        task = {"test_code": "assert add(2, 3) == 5"}
+        answer = (
+            "## Final Answer\n\n"
+            "```python\n"
+            "def add(a: int, b: int) -> int:\n"
+            "    \"\"\"Add two numbers.\"\"\"\n"
+            "    return a + b\n"
+            "```\n\n"
+            "**Key decisions:**\n\n"
+            "| Aspect | Decision |\n|--------|----------|\n| Types | int | int |\n"
+        )
+        r = self.v.check(task, answer)
+        assert r.passed, r.details
+
+    def test_prose_with_emojis_passes(self):
+        """Verification tables with emoji must not leak into executed code."""
+        task = {"test_code": "assert reverse_string('hello') == 'olleh'"}
+        answer = (
+            "# Final Report\n\n"
+            "### Solution\n\n"
+            "```python\n"
+            "def reverse_string(s: str) -> str:\n"
+            "    return s[::-1]\n"
+            "```\n\n"
+            "### Verification\n\n"
+            "| Test | Status |\n|------|--------|\n"
+            "| hello | ✅ Pass |\n| empty | ⚠️ Pass |\n"
+        )
+        r = self.v.check(task, answer)
+        assert r.passed, r.details
+
+    def test_multiple_blocks_prefers_code_block(self):
+        """When several fenced blocks exist, pick the one with def/class/import."""
+        task = {"test_code": "assert mul(3, 4) == 12"}
+        answer = (
+            "Example usage:\n\n```\nmul(3, 4)\n```\n\n"
+            "Solution:\n\n```python\ndef mul(a, b):\n    return a * b\n```\n"
+        )
+        r = self.v.check(task, answer)
+        assert r.passed, r.details
+
+    def test_bare_code_still_passes(self):
+        task = {"test_code": "assert add(1, 1) == 2"}
+        r = self.v.check(task, "def add(a, b):\n    return a + b")
+        assert r.passed
+
+
+class TestStripMarkdownCode:
+    def test_single_block(self):
+        from superbrain.verifiers import _strip_markdown_code
+        out = _strip_markdown_code("```python\nx = 1\n```")
+        assert out.strip() == "x = 1"
+
+    def test_block_in_prose(self):
+        from superbrain.verifiers import _strip_markdown_code
+        out = _strip_markdown_code("Here you go:\n\n```python\nx = 1\n```\nHope that helps!")
+        assert out.strip() == "x = 1"
+
+    def test_multiple_blocks_last_code_wins(self):
+        from superbrain.verifiers import _strip_markdown_code
+        text = "```\nexample\n```\n\n```python\ndef f():\n    pass\n```"
+        out = _strip_markdown_code(text)
+        assert "def f()" in out
+        assert "example" not in out
+
+    def test_no_fences_returns_text(self):
+        from superbrain.verifiers import _strip_markdown_code
+        assert _strip_markdown_code("x = 1").strip() == "x = 1"
+
 
 # ---------------------------------------------------------------------------
 # SchemaVerifier

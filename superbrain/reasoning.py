@@ -305,7 +305,10 @@ GATE_SYSTEM: dict[str, str] = {
     ),
     "report": (
         "You are the REPORT gate. Produce the final answer to the original problem, "
-        "grounded in the verified analysis above. This text is the answer the user sees."
+        "grounded in the verified analysis above. This text is the answer the user sees. "
+        "If the task asks for code, output the complete runnable code in ONE fenced "
+        "code block and put all explanation outside the block. Do not split code "
+        "across multiple blocks and do not add commentary inside the block."
     ),
 }
 

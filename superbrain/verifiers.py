@@ -64,11 +64,33 @@ def extract_numbers(text: str) -> list[float]:
     return results
 
 
+_FENCE_RE = re.compile(r"```(?:python|py)?[ \t]*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
 def _strip_markdown_code(text: str) -> str:
-    """Strip ```lang ... ``` fences if the answer is wrapped in markdown."""
-    code = (text or "").strip()
+    """Extract Python code from a prose-wrapped answer.
+
+    Handles the common failure mode where the model wraps correct code in
+    markdown scaffolding (headings, tables, emojis, commentary):
+    1. Find all fenced code blocks anywhere in the answer.
+    2. One block -> use it.
+    3. Multiple blocks -> prefer the last block containing code markers
+       (def/class/import); otherwise the last block.
+    4. No fences -> whole text (stripped of leading/trailing fences only).
+    """
+    text = text or ""
+    blocks = [m.group(1) for m in _FENCE_RE.finditer(text)]
+    blocks = [b for b in blocks if b.strip()]
+    if len(blocks) == 1:
+        return blocks[0]
+    if len(blocks) > 1:
+        code_markers = ("def ", "class ", "import ", "from ")
+        candidates = [b for b in blocks if any(mk in b for mk in code_markers)]
+        return candidates[-1] if candidates else blocks[-1]
+    # No fenced blocks: strip leading/trailing fences if the whole answer is one
+    code = text.strip()
     if code.startswith("```"):
-        code = re.sub(r"^```\w*\n?", "", code)
+        code = re.sub(r"^```\w*[ \t]*\n?", "", code)
         code = re.sub(r"\n?```$", "", code)
     return code
 

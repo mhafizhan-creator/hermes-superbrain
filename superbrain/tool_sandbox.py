@@ -59,6 +59,13 @@ class SandboxError(Exception):
     pass
 
 
+# Read-only dunders that are safe to allow (plain strings, no traversal risk).
+# Dangerous dunders (__class__, __import__, __globals__, __subclasses__,
+# __bases__, __dict__, __mro__, ...) remain blocked — they enable object
+# traversal and sandbox escape.
+_ALLOWED_DUNDERS = {"__name__", "__doc__"}
+
+
 class SandboxAuditLog:
     """Audit log for all sandbox executions."""
     
@@ -120,9 +127,11 @@ def _check_ast(tree: ast.AST) -> None:
             if node.module and node.module.split(".")[0] not in _ALLOWED_IMPORTS:
                 raise SandboxError(f"From-import not in allowlist: {node.module}")
         # Reject attribute access on dunder names (__import__, __class__, etc.)
+        # Safe read-only dunders (__name__, __doc__) are allowlisted.
         if isinstance(node, ast.Attribute):
             if node.attr.startswith("__") and node.attr.endswith("__"):
-                raise SandboxError(f"Blocked dunder attribute: {node.attr}")
+                if node.attr not in _ALLOWED_DUNDERS:
+                    raise SandboxError(f"Blocked dunder attribute: {node.attr}")
         # Reject calls to __import__, exec, eval, compile
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name):
