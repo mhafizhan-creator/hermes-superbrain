@@ -562,7 +562,7 @@ class ReasoningEngine:
         signature = prev_signature
         total_tokens = 0
         used_gates: list[str] = []
-        provider = "offline"
+        # provider is already set above (lines 494-503) — don't overwrite it
         answer = ""
         tool_calls: list[dict] = []
         tool_results: dict[str, str] = {}
