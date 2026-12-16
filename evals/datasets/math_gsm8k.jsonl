@@ -1,0 +1,10 @@
+{"id": "math_001", "question": "A store has 15 apples. If they sell 7 apples in the morning and 3 apples in the afternoon, how many apples are left?", "answer": 5, "category": "subtraction"}
+{"id": "math_002", "question": "Tom has 24 candies. He gives 6 candies to each of his 3 friends. How many candies does Tom have left?", "answer": 6, "category": "division"}
+{"id": "math_003", "question": "A bus can hold 52 passengers. If 18 passengers are already on the bus and 7 more get on, how many passengers are on the bus now?", "answer": 25, "category": "addition"}
+{"id": "math_004", "question": "Sarah read 45 pages on Monday, 38 pages on Tuesday, and 52 pages on Wednesday. How many pages did she read in total?", "answer": 135, "category": "addition"}
+{"id": "math_005", "question": "A farmer has 8 rows of trees. Each row has 12 trees. How many trees does the farmer have in total?", "answer": 96, "category": "multiplication"}
+{"id": "math_006", "question": "John had $50. He bought a book for $18 and a pen for $5. How much money does he have left?", "answer": 27, "category": "subtraction"}
+{"id": "math_007", "question": "A rectangle has a length of 15 cm and a width of 8 cm. What is its area?", "answer": 120, "category": "multiplication"}
+{"id": "math_008", "question": "There are 144 cookies to be shared equally among 12 children. How many cookies does each child get?", "answer": 12, "category": "division"}
+{"id": "math_009", "question": "A train travels 85 km in the first hour and 92 km in the second hour. What is the total distance traveled?", "answer": 177, "category": "addition"}
+{"id": "math_010", "question": "Emily has 7 boxes with 18 marbles in each box. She gives away 25 marbles. How many marbles does she have left?", "answer": 101, "category": "mixed_operations"}
