@@ -1,0 +1,1 @@
+{"config": "none", "gates": ["report"], "dataset": "math_gsm8k", "item_id": "math_001", "correct": true, "latency_ms": 1653.6, "tokens": 7, "error": null}
