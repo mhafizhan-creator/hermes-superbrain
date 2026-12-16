@@ -1,0 +1,4 @@
+name: reasoning
+version: 1.1.0
+description: "Extends the built-in ContextCompressor (compression stays enabled) and exposes two tools: (1) reason — Claude Fable + ChatGPT Astra mixture reasoning against local LM Studio (preferred) or cloud AI (CLOUD_API_KEY fallback), with automatic backend detection per call, interleaved think-tool-think loops, self-verification with re-attack recovery, and Astra latent-space refinement. (2) execute_python — restricted sandbox code execution (AST-validated, allowlisted stdlib imports, subprocess isolation, audit-logged, 30s default timeout) for calculations, data transformation, and verifying reasoning results."
+external_dependencies: []

@@ -217,7 +217,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 | Self-consistency mode | Sample N times, majority vote — cheap baseline | 2-3 days | High (proven technique) |
 | Gate ablation study | Use eval harness to test if all 5 gates help | 3-5 days | Medium (may simplify pipeline) |
 | Local→cloud escalation router | Escalate to cloud when verification fails or consistency is low | 1 week | High (cost/quality balance) |
-| Wire sandbox into Hermes | Connect `execute_python` tool to Hermes toolset | 3-5 days | High (enables tool use) |
+| Wire sandbox into Hermes | ✅ DONE (P1.9) — `execute_python` + `reason` tools live via context-engine plugin; real compression retained; loader-verified 19/19 | — | High (enables tool use) |
 | BigBrain memory activation | ✅ DONE — direct SQLite backend, live DB migrated + verified | — | Medium (cross-session context) |
 
 ### Phase 2: Medium (2–4 weeks)
