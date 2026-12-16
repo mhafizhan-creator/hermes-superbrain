@@ -89,14 +89,14 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - Traces visible to the agent's own `bigbrain_paid_search` tool
 - **Status:** Integrated and verified against live DB (save/search/inject/cleanup)
 
-### 2.8 Execution Sandbox (Tool-Use Loop) — *Implemented, Not Integrated*
+### 2.8 Execution Sandbox (Tool-Use Loop) — *Integrated (P1.9)*
 - `execute_python` tool — safe Python code execution
 - Container isolation (Docker/WSL2) with strict security (no network, read-only, resource limits)
 - AST pre-validation as first filter (not security boundary)
 - Audit logging for all executions
 - Allowlisted stdlib modules only
 - Routes through `ReasoningEngine._execute_tool()` for interleaved think-tool-think loops
-- **Status:** Implemented but not yet wired into Hermes toolset
+- **Status:** Integrated via Hermes context-engine plugin (`execute_python` + `reason` tools); loader-verified 19/19
 
 ### 2.9 Multi-Agent Debate Orchestrator
 - Runs N FreeReasoningBrain instances (default 3) with different perspectives:
@@ -181,7 +181,7 @@ C:/Users/User/hermes-superbrain-work/
 
 **Activation:**
 ```bash
-hermes config set context.engine reasoning-engine
+hermes config set context.engine reasoning
 hermes gateway restart
 ```
 
@@ -239,8 +239,8 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ## 7. Current Status Summary
 
-- **FreeReasoningBrain plugin:** Installed at `C:/Users/User/AppData/Local/hermes/plugins/context_engine/reasoning/__init__.py`
-- **Hermes config:** `context.engine: reasoning-engine` set in `config.yaml`
+- **FreeReasoningBrain plugin:** Installed at `C:/Users/User/AppData/Local/hermes/plugins/reasoning/__init__.py` (ContextCompressor subclass — compression retained; mirrored in repo `hermes_plugin/`)
+- **Hermes config:** `context.engine: reasoning` set in `config.yaml` (fixed Dec 16 — was `reasoning-engine`, which resolved to no plugin and silently fell back to the built-in compressor)
 - **SuperBrain API server:** Running on `127.0.0.1:8765`
 - **GitHub:** Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
 - **LM Studio:** qwen3.5-9b on 127.0.0.1:1234
