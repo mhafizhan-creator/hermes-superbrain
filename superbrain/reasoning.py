@@ -94,6 +94,9 @@ import urllib.request
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
+from superbrain.memory_bridge import MemoryBridge
+from superbrain.tool_sandbox import SandboxedTool
+
 logger = logging.getLogger("superbrain.reasoning")
 
 DEFAULT_LOCAL_URL = "http://127.0.0.1:1234"
@@ -377,6 +380,9 @@ class ReasoningEngine:
         self.local_url = (local_url or os.getenv("HERMES_SUPERBRAIN_LOCAL_URL") or DEFAULT_LOCAL_URL).rstrip("/")
         self.model = model or os.getenv("HERMES_SUPERBRAIN_MODEL") or DEFAULT_MODEL
         self.cloud_provider = cloud_provider
+        self.memory = MemoryBridge()
+        self.sandbox = SandboxedTool()
+        self._offline_only = False
 
     # ------------------------------------------------------------------ backend detection
 
@@ -492,6 +498,9 @@ class ReasoningEngine:
                 cloud_api_key = None
         elif provider == "local":
             cloud_api_key = None  # force local only
+        elif provider == "offline":
+            self._offline_only = True
+            cloud_api_key = None
         gates = EFFORT_GATES[effort_key]
 
         # --- Neon: unified token pool ---
@@ -536,7 +545,18 @@ class ReasoningEngine:
                 summaries = "\n".join(
                     f"[subagent {i+1}] {r.get('summary', '')}" for i, r in enumerate(subagent_results)
                 )
-                prior = (prior + "\n" if prior else "") + f"Ultra Mode subagent pre-analysis:\\n{summaries}\\n"
+                prior = (prior + "\n" if prior else "") + f"Ultra Mode subagent pre-analysis:\n{summaries}\n"
+
+        # --- Cross-session memory injection (BigBrain Paid) ---
+        # Recall similar past reasoning traces and prepend to prior context.
+        # This gives the model continuity across sessions: it sees how similar
+        # problems were solved before.
+        try:
+            memory_prior = self.memory.inject_memory(issue, prior)
+            if memory_prior != prior:
+                prior = memory_prior
+        except Exception:
+            logger.debug("Memory bridge inject skipped (BigBrain unavailable)")
 
         blocks: list[ThinkingBlock] = []
         signature = prev_signature
@@ -743,6 +763,32 @@ class ReasoningEngine:
             "model": actual_model,
         }))
 
+        # --- Save trace to cross-session memory (BigBrain Paid) ---
+        # Persist verified reasoning traces so future sessions can recall them.
+        try:
+            result_dict = {
+                "answer": answer,
+                "gates": used_gates,
+                "rlvr_scores": rlvr_scores,
+                "reasoning_tokens": total_tokens,
+                "latent_passes_total": latent_passes_total,
+                "prefix_cache_hits": cache_hits,
+                "lean_savings": lean_savings,
+                "decode_hops": decode_hops,
+                "ipi_events": ipi_events,
+                "signature": signature,
+            }
+            self.memory.save_trace(
+                issue=issue,
+                effort=effort_key,
+                result=result_dict,
+                provider=provider,
+                model=actual_model,
+                rlvr_score=rlvr_scores.get("report", 0.0) if rlvr_scores else None,
+            )
+        except Exception:
+            logger.debug("Memory bridge save skipped (BigBrain unavailable)")
+
         return ReasoningResult(
             issue=issue,
             effort=effort_key,
@@ -867,12 +913,28 @@ class ReasoningEngine:
     def _execute_tool(self, tool_request: dict, tool_results: dict[str, str]) -> str:
         """Execute a tool call. Returns the tool result as a string.
 
-        This is a structural hook: real tools can be wired in by subclassing or
-        by passing a callable via the caller. For now it returns a deterministic
-        placeholder so the think-tool-think loop stays intact without external deps.
+        Routes ``execute_python`` to the sandboxed code execution tool.
+        Other tool names return a placeholder (wire real tools by subclassing).
         """
         name = tool_request.get("name", "unknown")
         args = tool_request.get("args", {})
+
+        if name == "execute_python":
+            code = args.get("code", "")
+            if not code:
+                return "TOOL_RESULT:execute_python error: no 'code' argument provided"
+            sandbox_result = self.sandbox.execute(code)
+            if sandbox_result.returncode != 0:
+                return (
+                    f"TOOL_RESULT:execute_python failed (exit {sandbox_result.returncode}):\n"
+                    f"STDERR: {sandbox_result.stderr}\n"
+                    f"STDOUT: {sandbox_result.stdout}"
+                )
+            output = sandbox_result.stdout or ""
+            if sandbox_result.files_created:
+                output += f"\n[Files created: {', '.join(sandbox_result.files_created)}]"
+            return output or "[No output produced]"
+
         return (
             f"TOOL_RESULT:{name} executed with args={json.dumps(args)}. "
             f"No external tool implementation registered; result is a placeholder. "
@@ -1009,6 +1071,9 @@ class ReasoningEngine:
 
         Returns (output_text, provider) where provider is one of local/cloud/offline.
         """
+        if self._offline_only:
+            return self._offline_reason(messages), "offline"
+
         try:
             return self._local_chat(messages), "local"
         except Exception as exc:

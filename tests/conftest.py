@@ -29,6 +29,11 @@ if HERMES_AGENT not in sys.path:
 
 from mock_server import SCENARIO  # noqa: E402
 
+# Set required env vars for auth tests
+# These are test-only values; production uses secure secrets from env
+os.environ.setdefault("SUPERBRAIN_JWT_SECRET", "test-jwt-secret-key-for-testing-only")
+os.environ.setdefault("SUPERBRAIN_LOCAL_API_KEY", "test-local-api-key-for-testing-only")
+
 
 @pytest.fixture(autouse=True)
 def reset_scenario():

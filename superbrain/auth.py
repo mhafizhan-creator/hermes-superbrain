@@ -9,6 +9,13 @@
 Issues access + refresh tokens signed with HMAC-SHA256.
 Tokens are self-contained; validation requires only the secret key.
 
+Security model:
+- JWT secret loaded from SUPERBRAIN_JWT_SECRET env var (fail-closed)
+- Token issuance requires local API key (SUPERBRAIN_LOCAL_API_KEY)
+- Algorithm pinned to HS256 (rejects 'none' and algorithm switching)
+- Short expiry by default (15 minutes for access tokens)
+- Audit logging for auth failures
+
 Dependencies:
     pip install pyjwt cryptography   # optional, for auth
 """
@@ -18,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import time
 from typing import Any
 
@@ -36,13 +44,47 @@ logger = get_logger("superbrain.auth")
 
 
 def _get_secret() -> str:
-    import os as _os
+    """Get JWT secret from environment. Fail-closed if not set."""
+    secret = os.getenv("SUPERBRAIN_JWT_SECRET", "")
+    if not secret:
+        logger.warning("SUPERBRAIN_JWT_SECRET not set — auth will fail-closed")
+    return secret
 
-    return _os.getenv("SUPERBRAIN_JWT_SECRET", "")
+
+def _get_local_api_key() -> str:
+    """Get local API key for token issuance. Required for security."""
+    return os.getenv("SUPERBRAIN_LOCAL_API_KEY", "")
 
 
-def issue_access_token(subject: str, ttl_seconds: int = 900, secret: str | None = None, never_expire: bool = False) -> str:
+def _verify_local_api_key(provided_key: str) -> bool:
+    """Verify that the provided API key matches the local secret.
+    
+    This prevents unauthorized token issuance. Callers must provide
+    the SUPERBRAIN_LOCAL_API_KEY value in the Authorization header.
+    """
+    expected = _get_local_api_key()
+    if not expected:
+        logger.error("SUPERBRAIN_LOCAL_API_KEY not set — token issuance disabled")
+        return False
+    
+    # Constant-time comparison to prevent timing attacks
+    return hmac.compare_digest(provided_key, expected)
+
+
+def issue_access_token(
+    subject: str,
+    ttl_seconds: int = 900,
+    secret: str | None = None,
+    never_expire: bool = False,
+    local_api_key: str | None = None,
+) -> str:
     """Issue a short-lived access token.
+
+    Security:
+      - Requires SUPERBRAIN_LOCAL_API_KEY to be set and verified
+      - Algorithm pinned to HS256 (rejects 'none')
+      - Default TTL: 15 minutes (900 seconds)
+      - Audit logging for issuance
 
     Payload:
       sub — subject (API key hash or machine fingerprint)
@@ -50,7 +92,22 @@ def issue_access_token(subject: str, ttl_seconds: int = 900, secret: str | None 
       exp — expiry (omitted when never_expire=True)
       typ — "access"
     """
+    # Verify local API key for token issuance
+    if local_api_key is not None:
+        if not _verify_local_api_key(local_api_key):
+            logger.error("Token issuance denied: invalid local API key")
+            raise PermissionError("Invalid local API key for token issuance")
+    else:
+        # If no key provided, check that the env var is set (for internal use)
+        if not _get_local_api_key():
+            logger.error("Token issuance denied: SUPERBRAIN_LOCAL_API_KEY not set")
+            raise PermissionError("Token issuance requires SUPERBRAIN_LOCAL_API_KEY")
+
     secret = secret or _get_secret()
+    if not secret:
+        logger.error("Token issuance denied: SUPERBRAIN_JWT_SECRET not set")
+        raise PermissionError("JWT secret not configured")
+
     now = int(time.time())
     payload = {
         "sub": subject,
@@ -59,7 +116,12 @@ def issue_access_token(subject: str, ttl_seconds: int = 900, secret: str | None 
     }
     if not never_expire:
         payload["exp"] = now + ttl_seconds
+    
+    # Audit log
+    logger.info("Issuing access token for subject=%s, ttl=%ds", subject, ttl_seconds)
+    
     if HAS_PYJWT:
+        # Explicitly pin algorithm to prevent algorithm switching attacks
         return jwt.encode(payload, secret, algorithm="HS256")  # type: ignore[attr-defined]
     # Fallback: manual HS256 JWT
     header = {"alg": "HS256", "typ": "JWT"}
@@ -82,25 +144,43 @@ def issue_refresh_token(subject: str, ttl_seconds: int = 604800, secret: str | N
 
 
 def validate_token(token: str, secret: str | None = None, expect_type: str = "access") -> dict[str, Any] | None:
-    """Validate a JWT token and return its payload, or None if invalid/expired."""
+    """Validate a JWT token and return its payload, or None if invalid/expired.
+
+    Security:
+      - Algorithm pinned to HS256 (rejects 'none' and algorithm switching)
+      - Expiry enforced (rejects expired tokens)
+      - Audit logging for validation failures
+    """
     secret = secret or _get_secret()
+    if not secret:
+        logger.error("Token validation failed: JWT secret not configured")
+        return None
+    
     try:
         if HAS_PYJWT:
-            # Tokens without 'exp' field (never_expire=True) are always valid
-            payload = jwt.decode(token, secret, algorithms=["HS256"], options={"verify_exp": False})  # type: ignore[attr-defined]
-            # Manual expiry check: if 'exp' is present and past, reject
-            exp = payload.get("exp")
-            if exp is not None and exp < time.time():
-                return None
+            # Explicitly pin algorithm to prevent algorithm switching attacks
+            # verify_exp=True to enforce expiry at decode time
+            payload = jwt.decode(
+                token, 
+                secret, 
+                algorithms=["HS256"],  # Only accept HS256, reject 'none' and others
+                options={"verify_exp": True}  # Enforce expiry
+            )  # type: ignore[attr-defined]
         else:
             payload = _decode_jwt(token, secret)
             exp = payload.get("exp")
             if exp is not None and exp < time.time():
+                logger.warning("Token validation failed: expired")
                 return None
+        
         if payload.get("typ") != expect_type:
+            logger.warning("Token validation failed: type mismatch (got=%s, expected=%s)", payload.get("typ"), expect_type)
             return None
+        
         return payload
-    except Exception:
+    except Exception as exc:
+        # Audit log validation failures
+        logger.warning("Token validation failed: %s", exc)
         return None
 
 

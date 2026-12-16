@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlparse
@@ -34,6 +35,9 @@ from superbrain.metrics import (
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
 from superbrain.ratelimit import RateLimiter, TIER_LIMITS
 from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL, ReasoningResult, ThinkingBlock, EFFORT_GATES
+from superbrain.debate_orchestrator import DebateOrchestrator
+from superbrain.output_formatter import format_result, format_summary
+from superbrain.tool_sandbox import SandboxedTool, execute_python
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..', 'gateway'))
@@ -234,6 +238,9 @@ def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: s
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
 from superbrain.ratelimit import RateLimiter, TIER_LIMITS
 from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL, ReasoningResult, ThinkingBlock, EFFORT_GATES
+from superbrain.debate_orchestrator import DebateOrchestrator
+from superbrain.output_formatter import format_result, format_summary
+from superbrain.tool_sandbox import SandboxedTool, execute_python
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..', 'gateway'))
@@ -327,6 +334,8 @@ class SuperbrainApp:
     def __init__(self) -> None:
         self.router = InferenceRouter()
         self.reasoning = FreeReasoningBrain()
+        self.debate_orchestrator = DebateOrchestrator(ReasoningEngine())
+        self.sandbox = SandboxedTool()
 
     def __call__(self, environ: dict[str, Any], start_response: Any) -> list[bytes]:
         method = environ.get("REQUEST_METHOD", "GET")
@@ -412,6 +421,10 @@ class SuperbrainApp:
                 status, body = self._handle_reason(environ, rid)
             elif path.rstrip("/") == "/v1/reason/backend" and method == "GET":
                 status, body = self._handle_backend(environ, rid)
+            elif path.rstrip("/") == "/v1/debate" and method == "POST":
+                status, body = self._handle_debate(environ, rid)
+            elif path.rstrip("/") == "/v1/sandbox/execute" and method == "POST":
+                status, body = self._handle_sandbox_execute(environ, rid)
             elif path.rstrip("/") == "/license/bind" and method == "POST":
                 status, body = self._handle_license_bind(environ, rid)
             elif path.rstrip("/") == "/license/unlock" and method == "POST":
@@ -491,9 +504,28 @@ class SuperbrainApp:
             return "400 Bad Request", _json.dumps({"error": "issue required"}).encode("utf-8")
 
         provider = body.get("provider", "local").lower()
-        model = body.get("model", "gem4q4")
+        model = body.get("model", "phi4mini")
 
         compressed, saved_tokens = compress_issue_v2(raw_issue)
+
+        # Handle "auto" provider by detecting best available backend
+        if provider == "auto":
+            detected = {"provider": "local", "local_available": False}
+            try:
+                req = urllib.request.Request(
+                    f"{self.router.local_url}/v1/models",
+                    headers={"Content-Type": "application/json"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    if resp.status == 200:
+                        detected = {"provider": "local", "local_available": True}
+            except Exception:
+                pass
+            
+            provider = detected.get("provider", "local")
+            if provider == "local":
+                model = detected.get("model", model)
 
         if provider == "local":
             route_ok, response = self.router.route(compressed)
@@ -637,6 +669,102 @@ class SuperbrainApp:
 
         detected = self.reasoning.detect_backend()
         return "200 OK", _json.dumps(detected).encode("utf-8")
+
+    def _handle_debate(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """POST /v1/debate — Multi-agent debate with consensus synthesis.
+
+        Body: {"issue": "...", "effort": "high", "n_agents": 3,
+               "provider": "auto|local|nvidia|...", "model": "...",
+               "cloud_api_key": "..."}
+
+        Runs N FreeReasoningBrain agents with different perspectives,
+        cross-verifies, and synthesizes a consensus answer.
+        """
+        import json as _json
+        import os as _os
+
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+
+        issue = str(body.get("issue", "")) or str(body.get("message", ""))
+        if not issue:
+            return "400 Bad Request", _json.dumps({"error": "issue required"}).encode("utf-8")
+
+        effort = body.get("effort", "high")
+        n_agents = int(body.get("n_agents", 3))
+        model = body.get("model") or _os.getenv("HERMES_SUPERBRAIN_MODEL") or None
+        cloud_api_key = body.get("cloud_api_key") or _os.getenv("CLOUD_API_KEY", "")
+        provider = body.get("provider") or "auto"
+
+        try:
+            debate_result = self.debate_orchestrator.debate(
+                issue=issue,
+                effort=effort,
+                provider=provider,
+                model=model,
+                cloud_api_key=cloud_api_key,
+            )
+        except Exception as exc:
+            logger.error("debate failed", extra={"request_id": rid, "error": str(exc)})
+            return "500 Internal Server Error", _json.dumps({"error": "debate_error", "message": str(exc)}).encode("utf-8")
+
+        # Format agent results for JSON output
+        agent_results_out = []
+        for a in debate_result.get("agent_results", []):
+            r = a.get("result")
+            agent_results_out.append({
+                "agent_id": a["agent_id"],
+                "perspective": a["perspective"],
+                "rlvr_avg": a["rlvr_avg"],
+                "answer": r.answer if r else None,
+                "gates": r.gates if r else [],
+                "reasoning_tokens": r.reasoning_tokens if r else 0,
+                "error": a.get("error"),
+            })
+
+        return "200 OK", _json.dumps({
+            "issue": issue,
+            "effort": effort,
+            "consensus_answer": debate_result["consensus_answer"],
+            "consensus_score": debate_result["consensus_score"],
+            "debate_rounds": debate_result["debate_rounds"],
+            "winner_agent": debate_result["winner_agent"],
+            "winner_rlvr": debate_result["winner_rlvr"],
+            "agent_results": agent_results_out,
+        }).encode("utf-8")
+
+    def _handle_sandbox_execute(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """POST /v1/sandbox/execute — Run Python code in the sandbox.
+
+        Body: {"code": "print(2+2)", "timeout": 30}
+
+        Safe code execution for tool-use loops. No network, no subprocess,
+        allowlisted stdlib only.
+        """
+        import json as _json
+
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+
+        code = body.get("code", "")
+        if not code:
+            return "400 Bad Request", _json.dumps({"error": "code required"}).encode("utf-8")
+
+        timeout = int(body.get("timeout", 30))
+
+        try:
+            result = self.sandbox.execute(code)
+        except Exception as exc:
+            logger.error("sandbox execution failed", extra={"request_id": rid, "error": str(exc)})
+            return "500 Internal Server Error", _json.dumps({"error": "sandbox_error", "message": str(exc)}).encode("utf-8")
+
+        return "200 OK", _json.dumps({
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "returncode": result.returncode,
+            "timed_out": result.timed_out,
+            "files_created": result.files_created,
+        }).encode("utf-8")
 
     def _handle_license_bind(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
         import json as _json

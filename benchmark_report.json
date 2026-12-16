@@ -1,0 +1,640 @@
+{
+  "iterations": 5,
+  "total_runs": 85,
+  "passed": 85,
+  "failed": 0,
+  "seconds": 1.77,
+  "aggregate": {
+    "1. Imports (all 5 modules)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.0,
+      "max_seconds": 0.158,
+      "avg_seconds": 0.032
+    },
+    "2. ReasoningEngine creation": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.013,
+      "max_seconds": 0.018,
+      "avg_seconds": 0.015
+    },
+    "3. detect_backend()": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.015,
+      "max_seconds": 0.045,
+      "avg_seconds": 0.03
+    },
+    "4. reason() effort=none (offline)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.013,
+      "max_seconds": 0.019,
+      "avg_seconds": 0.016
+    },
+    "5. reason() effort=high (offline)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.013,
+      "max_seconds": 0.024,
+      "avg_seconds": 0.017
+    },
+    "6. reason() effort=xhigh (offline)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.013,
+      "max_seconds": 0.019,
+      "avg_seconds": 0.015
+    },
+    "7. reason() with tool call (offline)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.013,
+      "max_seconds": 0.017,
+      "avg_seconds": 0.015
+    },
+    "8. Sandbox basic execution": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.064,
+      "max_seconds": 0.071,
+      "avg_seconds": 0.068
+    },
+    "9. Sandbox math calculation": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.067,
+      "max_seconds": 0.081,
+      "avg_seconds": 0.074
+    },
+    "10. Sandbox blocked import (subprocess)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.012,
+      "max_seconds": 0.016,
+      "avg_seconds": 0.014
+    },
+    "11. Memory bridge init": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.0,
+      "max_seconds": 0.0,
+      "avg_seconds": 0.0
+    },
+    "12. Memory bridge save_trace (no-op)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.0,
+      "max_seconds": 0.0,
+      "avg_seconds": 0.0
+    },
+    "13. Memory bridge search_traces (no-op)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.0,
+      "max_seconds": 0.0,
+      "avg_seconds": 0.0
+    },
+    "14. Memory bridge inject_memory": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.0,
+      "max_seconds": 0.0,
+      "avg_seconds": 0.0
+    },
+    "15. Output formatter": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.0,
+      "max_seconds": 0.0,
+      "avg_seconds": 0.0
+    },
+    "16. Debate orchestrator (2 agents, effort=none)": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.012,
+      "max_seconds": 0.015,
+      "avg_seconds": 0.013
+    },
+    "17. WSGI SuperbrainApp creation": {
+      "passed": 5,
+      "failed": 0,
+      "min_seconds": 0.024,
+      "max_seconds": 0.127,
+      "avg_seconds": 0.047
+    }
+  },
+  "results": [
+    {
+      "name": "1. Imports (all 5 modules)",
+      "status": "PASS",
+      "seconds": 0.158,
+      "error": null
+    },
+    {
+      "name": "2. ReasoningEngine creation",
+      "status": "PASS",
+      "seconds": 0.018,
+      "error": null
+    },
+    {
+      "name": "3. detect_backend()",
+      "status": "PASS",
+      "seconds": 0.038,
+      "error": null
+    },
+    {
+      "name": "4. reason() effort=none (offline)",
+      "status": "PASS",
+      "seconds": 0.019,
+      "error": null
+    },
+    {
+      "name": "5. reason() effort=high (offline)",
+      "status": "PASS",
+      "seconds": 0.018,
+      "error": null
+    },
+    {
+      "name": "6. reason() effort=xhigh (offline)",
+      "status": "PASS",
+      "seconds": 0.017,
+      "error": null
+    },
+    {
+      "name": "7. reason() with tool call (offline)",
+      "status": "PASS",
+      "seconds": 0.017,
+      "error": null
+    },
+    {
+      "name": "8. Sandbox basic execution",
+      "status": "PASS",
+      "seconds": 0.069,
+      "error": null
+    },
+    {
+      "name": "9. Sandbox math calculation",
+      "status": "PASS",
+      "seconds": 0.067,
+      "error": null
+    },
+    {
+      "name": "10. Sandbox blocked import (subprocess)",
+      "status": "PASS",
+      "seconds": 0.015,
+      "error": null
+    },
+    {
+      "name": "11. Memory bridge init",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "12. Memory bridge save_trace (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "13. Memory bridge search_traces (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "14. Memory bridge inject_memory",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "15. Output formatter",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "16. Debate orchestrator (2 agents, effort=none)",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "17. WSGI SuperbrainApp creation",
+      "status": "PASS",
+      "seconds": 0.127,
+      "error": null
+    },
+    {
+      "name": "1. Imports (all 5 modules)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "2. ReasoningEngine creation",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "3. detect_backend()",
+      "status": "PASS",
+      "seconds": 0.015,
+      "error": null
+    },
+    {
+      "name": "4. reason() effort=none (offline)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "5. reason() effort=high (offline)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "6. reason() effort=xhigh (offline)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "7. reason() with tool call (offline)",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "8. Sandbox basic execution",
+      "status": "PASS",
+      "seconds": 0.07,
+      "error": null
+    },
+    {
+      "name": "9. Sandbox math calculation",
+      "status": "PASS",
+      "seconds": 0.076,
+      "error": null
+    },
+    {
+      "name": "10. Sandbox blocked import (subprocess)",
+      "status": "PASS",
+      "seconds": 0.016,
+      "error": null
+    },
+    {
+      "name": "11. Memory bridge init",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "12. Memory bridge save_trace (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "13. Memory bridge search_traces (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "14. Memory bridge inject_memory",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "15. Output formatter",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "16. Debate orchestrator (2 agents, effort=none)",
+      "status": "PASS",
+      "seconds": 0.015,
+      "error": null
+    },
+    {
+      "name": "17. WSGI SuperbrainApp creation",
+      "status": "PASS",
+      "seconds": 0.03,
+      "error": null
+    },
+    {
+      "name": "1. Imports (all 5 modules)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "2. ReasoningEngine creation",
+      "status": "PASS",
+      "seconds": 0.017,
+      "error": null
+    },
+    {
+      "name": "3. detect_backend()",
+      "status": "PASS",
+      "seconds": 0.045,
+      "error": null
+    },
+    {
+      "name": "4. reason() effort=none (offline)",
+      "status": "PASS",
+      "seconds": 0.019,
+      "error": null
+    },
+    {
+      "name": "5. reason() effort=high (offline)",
+      "status": "PASS",
+      "seconds": 0.024,
+      "error": null
+    },
+    {
+      "name": "6. reason() effort=xhigh (offline)",
+      "status": "PASS",
+      "seconds": 0.019,
+      "error": null
+    },
+    {
+      "name": "7. reason() with tool call (offline)",
+      "status": "PASS",
+      "seconds": 0.015,
+      "error": null
+    },
+    {
+      "name": "8. Sandbox basic execution",
+      "status": "PASS",
+      "seconds": 0.071,
+      "error": null
+    },
+    {
+      "name": "9. Sandbox math calculation",
+      "status": "PASS",
+      "seconds": 0.081,
+      "error": null
+    },
+    {
+      "name": "10. Sandbox blocked import (subprocess)",
+      "status": "PASS",
+      "seconds": 0.015,
+      "error": null
+    },
+    {
+      "name": "11. Memory bridge init",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "12. Memory bridge save_trace (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "13. Memory bridge search_traces (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "14. Memory bridge inject_memory",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "15. Output formatter",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "16. Debate orchestrator (2 agents, effort=none)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "17. WSGI SuperbrainApp creation",
+      "status": "PASS",
+      "seconds": 0.028,
+      "error": null
+    },
+    {
+      "name": "1. Imports (all 5 modules)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "2. ReasoningEngine creation",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "3. detect_backend()",
+      "status": "PASS",
+      "seconds": 0.016,
+      "error": null
+    },
+    {
+      "name": "4. reason() effort=none (offline)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "5. reason() effort=high (offline)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "6. reason() effort=xhigh (offline)",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "7. reason() with tool call (offline)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "8. Sandbox basic execution",
+      "status": "PASS",
+      "seconds": 0.067,
+      "error": null
+    },
+    {
+      "name": "9. Sandbox math calculation",
+      "status": "PASS",
+      "seconds": 0.075,
+      "error": null
+    },
+    {
+      "name": "10. Sandbox blocked import (subprocess)",
+      "status": "PASS",
+      "seconds": 0.012,
+      "error": null
+    },
+    {
+      "name": "11. Memory bridge init",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "12. Memory bridge save_trace (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "13. Memory bridge search_traces (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "14. Memory bridge inject_memory",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "15. Output formatter",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "16. Debate orchestrator (2 agents, effort=none)",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "17. WSGI SuperbrainApp creation",
+      "status": "PASS",
+      "seconds": 0.025,
+      "error": null
+    },
+    {
+      "name": "1. Imports (all 5 modules)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "2. ReasoningEngine creation",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "3. detect_backend()",
+      "status": "PASS",
+      "seconds": 0.036,
+      "error": null
+    },
+    {
+      "name": "4. reason() effort=none (offline)",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "5. reason() effort=high (offline)",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "6. reason() effort=xhigh (offline)",
+      "status": "PASS",
+      "seconds": 0.013,
+      "error": null
+    },
+    {
+      "name": "7. reason() with tool call (offline)",
+      "status": "PASS",
+      "seconds": 0.014,
+      "error": null
+    },
+    {
+      "name": "8. Sandbox basic execution",
+      "status": "PASS",
+      "seconds": 0.064,
+      "error": null
+    },
+    {
+      "name": "9. Sandbox math calculation",
+      "status": "PASS",
+      "seconds": 0.071,
+      "error": null
+    },
+    {
+      "name": "10. Sandbox blocked import (subprocess)",
+      "status": "PASS",
+      "seconds": 0.012,
+      "error": null
+    },
+    {
+      "name": "11. Memory bridge init",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "12. Memory bridge save_trace (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "13. Memory bridge search_traces (no-op)",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "14. Memory bridge inject_memory",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "15. Output formatter",
+      "status": "PASS",
+      "seconds": 0.0,
+      "error": null
+    },
+    {
+      "name": "16. Debate orchestrator (2 agents, effort=none)",
+      "status": "PASS",
+      "seconds": 0.012,
+      "error": null
+    },
+    {
+      "name": "17. WSGI SuperbrainApp creation",
+      "status": "PASS",
+      "seconds": 0.024,
+      "error": null
+    }
+  ]
+}
