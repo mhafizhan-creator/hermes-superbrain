@@ -77,13 +77,17 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - **offline** — deterministic offline trace when no model available (fail-closed, never hallucinates)
 - `provider="auto"` is the default — no manual selection needed
 
-### 2.7 Cross-Session Reasoning Memory (BigBrain Paid Bridge) — *Implemented, Not Integrated*
+### 2.7 Cross-Session Reasoning Memory (BigBrain Paid Bridge) — *Integrated (P1.10)*
 - Saves reasoning traces with consistency scores ≥ 0.80 to BigBrain Paid memory
 - Collection: `free_reasoning_traces` (pinned, never expires)
-- Search: `bigbrain_paid_search` / `bigbrain_paid_semantic_search`
+- Direct SQLite backend (`cache/bigbrain_paid/bigbrain_paid.db`) — works from any
+  process (superbrain API server, evals, CLI), no gateway SDK import needed
+- Schema-adaptive writes (handles pre-encryption v1 DBs; live DB migrated 2026-12-16)
+- Search: FTS5 full-text + char-3-gram semantic recall (min-similarity threshold)
 - Injects relevant past traces into `prior` context before each gate
 - Gives cross-session continuity (remembers what worked before)
-- **Status:** Implemented but not yet wired into Hermes toolset
+- Traces visible to the agent's own `bigbrain_paid_search` tool
+- **Status:** Integrated and verified against live DB (save/search/inject/cleanup)
 
 ### 2.8 Execution Sandbox (Tool-Use Loop) — *Implemented, Not Integrated*
 - `execute_python` tool — safe Python code execution
@@ -214,7 +218,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 | Gate ablation study | Use eval harness to test if all 5 gates help | 3-5 days | Medium (may simplify pipeline) |
 | Local→cloud escalation router | Escalate to cloud when verification fails or consistency is low | 1 week | High (cost/quality balance) |
 | Wire sandbox into Hermes | Connect `execute_python` tool to Hermes toolset | 3-5 days | High (enables tool use) |
-| BigBrain memory activation | Wire memory bridge into Hermes plugin path | 1-2 days | Medium (cross-session context) |
+| BigBrain memory activation | ✅ DONE — direct SQLite backend, live DB migrated + verified | — | Medium (cross-session context) |
 
 ### Phase 2: Medium (2–4 weeks)
 | Item | Description | Effort | Impact |
