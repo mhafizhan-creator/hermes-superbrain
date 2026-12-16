@@ -132,31 +132,35 @@ See [ROADMAP.md](./ROADMAP.md) for the paid-tier rollout plan.
 
 ## FreeReasoningBrain — Hermes' Native Reasoning Brain
 
-> **Your agent's second brain.** A hybrid reasoning engine that blends three frontier architectures into one autoloaded, provider-agnostic context engine.
+> **Your agent's second brain.** A reasoning engine inspired by published patterns from frontier models, autoloaded and provider-agnostic.
 
 ### 🧠 What It Is
 
-`FreeReasoningBrain` is Hermes' native reasoning brain — a **hybrid reasoning engine** that blends three frontier architectures into one autoloaded, provider-agnostic context engine. It runs as a Hermes context engine plugin, autoloaded at gateway restart, exposing a `reason` tool that any agent can call.
+`FreeReasoningBrain` is Hermes' native reasoning brain — a **reasoning engine inspired by published patterns** from frontier models. It runs as a Hermes context engine plugin, autoloaded at gateway restart, exposing a `reason` tool that any agent can call.
 
-### 🧩 The Hybrid Architecture
+### 🧩 Design Inspiration
 
-| Architecture | What It Contributes |
-|--------------|---------------------|
-| **Claude Fable (Anthropic)** | Adaptive thinking blocks, gated reasoning steps (SCOPE → DECONSTRUCT → THINK_1 → THINK_2 → [THINK_3] → GATEKEEPER → SYNTHESIZE), self-verification with re-attack recovery, chained signatures for cross-turn continuity |
-| **ChatGPT Astra (OpenAI)** | Multi-pass reasoning depth (Light → Medium → Extra High → Ultra), RLVR scoring per gate, recurrent latent refinement passes, Ultra Mode parallel subagents |
-| **Gemini 4 Neon (Google)** | Unified 1M token pool, background long-decode chaining (64K hops), lean token calibration (~50-60% fewer tokens), planner-executor (Antigravity Orchestrator), implicit prefix caching (4K+ tokens, 95% hit rate), IPI hardening |
+This engine implements patterns **inspired by** published research and documentation from frontier AI labs:
 
-### 🔄 The 7-Gate Reasoning Pipeline
+| Pattern Source | What It Contributes |
+|----------------|---------------------|
+| **Claude (Anthropic)** | Adaptive thinking blocks, gated reasoning steps, self-verification with re-attack recovery, chained signatures for cross-turn continuity |
+| **GPT-4/o (OpenAI)** | Multi-pass reasoning depth (Light → Medium → Extra High → Ultra), self-consistency scoring per gate, iterative refinement passes, Ultra Mode parallel subagents |
+| **Gemini (Google)** | Unified token pool, background decode chaining, output deduplication, planner-executor pattern, prefix caching, IPI hardening |
+
+*Note: This is not an official implementation of any proprietary system. It implements publicly documented reasoning patterns.*
+
+### 🔄 The 5-Gate Reasoning Pipeline
 
 ```
-SCOPE → DECONSTRUCT → THINK_1 (fast) → THINK_2 (slow) → [THINK_3 (deep)] → GATEKEEPER → SYNTHESIZE
+SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 ```
 
 Each gate emits a **thinking block** with:
 - **Chained signatures** for cross-turn reasoning continuity
-- **RLVR scores** per gate (0.0–1.0 consistency rating)
-- **Latent refinement passes** (configurable per effort level)
-- **Token budget tracking** across the unified 1M-token pool
+- **Self-consistency scores** per gate (0.0–1.0 rating)
+- **Iterative refinement passes** (configurable per effort level)
+- **Token budget tracking** across the unified pool
 
 ### ⚡ Planner-Executor (Antigravity Orchestrator)
 
@@ -208,8 +212,8 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ### 🎛️ Effort Levels
 
-| Effort | Gates | Latent Passes | Ultra Mode | Use Case |
-|--------|-------|---------------|------------|----------|
+| Effort | Gates | Refinement Passes | Ultra Mode | Use Case |
+|--------|-------|-------------------|------------|----------|
 | `none` | REPORT only | 1 | ❌ | Instant answer |
 | `low` | SCOPE + REPORT | 2 | ❌ | Quick check |
 | `medium` | SCOPE→EVIDENCE→VERIFY→REPORT | 3 | ❌ | Balanced |
@@ -238,16 +242,16 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
   "effort": "high",
   "gates": ["scope", "evidence", "attack", "verify", "report"],
   "thinking": [
-    {"gate": "scope", "thinking": "SCOPE: Problem restated...", "rlvr_score": 0.88, "latent_passes": 4},
-    {"gate": "evidence", "thinking": "EVIDENCE: Physics of splice loss...", "rlvr_score": 0.85, "latent_passes": 4},
-    {"gate": "attack", "thinking": "ATTACK: Challenging assumptions...", "rlvr_score": 0.82, "latent_passes": 4},
-    {"gate": "verify", "thinking": "VERIFY: Consistency check...", "rlvr_score": 0.91, "latent_passes": 4},
-    {"gate": "report", "thinking": "FINAL ANSWER...", "rlvr_score": 0.94, "latent_passes": 1}
+    {"gate": "scope", "thinking": "SCOPE: Problem restated...", "consistency_score": 0.88, "refinement_passes": 4},
+    {"gate": "evidence", "thinking": "EVIDENCE: Physics of splice loss...", "consistency_score": 0.85, "refinement_passes": 4},
+    {"gate": "attack", "thinking": "ATTACK: Challenging assumptions...", "consistency_score": 0.82, "refinement_passes": 4},
+    {"gate": "verify", "thinking": "VERIFY: Consistency check...", "consistency_score": 0.91, "refinement_passes": 4},
+    {"gate": "report", "thinking": "FINAL ANSWER...", "consistency_score": 0.94, "refinement_passes": 1}
   ],
   "answer": "OTDR non-linearity at splices stems from...",
   "reasoning_tokens": 4187,
-  "latent_passes_total": 17,
-  "rlvr_scores": {"scope": 0.88, "evidence": 0.85, "attack": 0.82, "verify": 0.91, "report": 0.94},
+  "refinement_passes_total": 17,
+  "consistency_scores": {"scope": 0.88, "evidence": 0.85, "attack": 0.82, "verify": 0.91, "report": 0.94},
   "decode_hops": 1,
   "lean_savings": 1247,
   "provider": "local",
@@ -292,10 +296,17 @@ pip install -e .
 
 ```bash
 python -m pytest
-# 17 passed, 2 skipped
+# 47 passed, 2 skipped
 ```
 
 Tests run against a stubbed model — no API keys or external calls required.
+
+## Current Status
+
+**Version:** v0.9 — evaluation pending  
+**Evaluation baseline:** 48.6% accuracy (math 100%, fiber 46.7%, code 0%)  
+**Security:** P0 foundation complete (sandbox isolation, API auth, eval harness)  
+**Integration:** Memory bridge and sandbox implemented but not yet wired into Hermes toolset
 
 ## Contributing
 

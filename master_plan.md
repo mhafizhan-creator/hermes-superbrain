@@ -4,7 +4,7 @@
 **Repository:** https://github.com/mhafizhan-creator/hermes-superbrain  
 **License:** MIT  
 **Language:** Python 3.14+ (stdlib only, no external deps)  
-**Status:** v1.0 — complete reasoning engine, offline + local + cloud providers
+**Status:** v0.9 — evaluation pending, P0 security foundation complete
 
 ---
 
@@ -12,34 +12,34 @@
 
 FreeReasoningBrain is Hermes Agent's native reasoning engine. It gives Hermes its own "second brain" instead of being a passive cloud API router. It runs as a Hermes context engine plugin (`context.engine = reasoning-engine`) and autoloads at `hermes gateway restart`.
 
-It is a **hybrid mixture of three frontier reasoning architectures**:
+It implements patterns **inspired by** published research and documentation from frontier AI labs:
 
-| Source | Architecture | What It Contributes |
-|--------|-------------|---------------------|
-| Claude Fable (Anthropic) | Always-on adaptive thinking | 7-gate reasoning pipeline, chained signatures, thinking blocks, raw CoT never returned |
-| ChatGPT Astra (OpenAI) | Recurrent depth + RLVR + Ultra Mode | Reasoning effort levels (`none`→`max`), latent refinement passes, verifiable reward scoring per gate, parallel subagents |
-| Gemini 4 Neon (Google) | Unified token pool + planner-executor | 1M shared token budget, background decode chaining (64K hops), lean token calibration (~50–60% fewer tokens), implicit prefix caching (4K+ threshold, ~95% hit), IPI hardening |
+| Pattern Source | What It Contributes |
+|----------------|---------------------|
+| **Claude (Anthropic)** | Adaptive thinking blocks, gated reasoning steps, self-verification with re-attack recovery, chained signatures for cross-turn continuity |
+| **GPT-4/o (OpenAI)** | Multi-pass reasoning depth (Light → Medium → Extra High → Ultra), self-consistency scoring per gate, iterative refinement passes, Ultra Mode parallel subagents |
+| **Gemini (Google)** | Unified token pool, background decode chaining, output deduplication, planner-executor pattern, prefix caching, IPI hardening |
+
+*Note: This is not an official implementation of any proprietary system. It implements publicly documented reasoning patterns.*
 
 ---
 
 ## 2. Core Features (Built & Verified)
 
-### 2.1 7-Gate Reasoning Pipeline
+### 2.1 5-Gate Reasoning Pipeline
 ```
-SCOPE → DECONSTRUCT → THINK_1 → THINK_2 → [THINK_3] → GATEKEEPER → SYNTHESIZE
+SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 ```
 - **scope** — Restate problem; define constraints & success criteria
 - **evidence** — List facts; flag unverified assumptions; identify missing info
 - **attack** — Challenge approach; find failure modes & alternatives
 - **verify** — Internal consistency check; reject paths that don't hold up
 - **report** — Final answer grounded in verified analysis
-- **think_1** / **think_2** — Fast and slow reasoning passes
-- **think_3** — Deep risk assessment + fallback paths (effort `xhigh`/`max` only)
 - For `xhigh`/`max`: `attack`→`verify` repeats twice for deeper self-correction
 
-### 2.2 Reasoning Effort Levels (Astra-style)
-| Effort | Gates | Latent Passes | Ultra Mode | Best For |
-|--------|-------|---------------|------------|----------|
+### 2.2 Reasoning Effort Levels
+| Effort | Gates | Refinement Passes | Ultra Mode | Best For |
+|--------|-------|-------------------|------------|----------|
 | `none` | report | 1 | ❌ | Instant answer |
 | `low` | scope → report | 2 | ❌ | Quick check |
 | `medium` | scope → evidence → verify → report | 3 | ❌ | Balanced |
@@ -47,25 +47,25 @@ SCOPE → DECONSTRUCT → THINK_1 → THINK_2 → [THINK_3] → GATEKEEPER → S
 | `xhigh` | + attack → verify repeat | 6 | ✅ | Complex |
 | `max` | + attack → verify repeat | 8 | ✅ | Maximum depth |
 
-### 2.3 Claude Fable Patterns
+### 2.3 Adaptive Thinking Patterns (Inspired by Claude)
 - **Always-on adaptive thinking** — cannot be switched off; depth scales per gate
 - **Thinking blocks** — each gate emits a thinking block before final answer
 - **Chained signatures** — `sha256(prev_gate \| gate \| output)` for cross-turn continuity
 - **Summarized CoT** — raw chain-of-thought never returned; summaries only
 
-### 2.4 ChatGPT Astra Patterns
+### 2.4 Multi-Pass Reasoning (Inspired by GPT-4/o)
 - **Reasoning effort dial** — `none`/`low`/`medium`/`high`/`xhigh`/`max`
-- **RLVR scoring** — Reinforcement Learning with Verifiable Rewards; per-gate consistency score (0–1)
-- **Latent refinement passes** — each gate runs `LATENT_PASSES[effort]` refinement iterations; below 0.72 RLVR triggers additional refinement
+- **Self-consistency scoring** — per-gate consistency score (0–1) based on structural completeness and internal coherence
+- **Iterative refinement passes** — each gate runs configurable refinement iterations; low scores trigger additional refinement
 - **Ultra Mode** — `xhigh`/`max` spawns parallel subagent reasoning passes
 - **Recurrent depth** — intermediate representations refined across multiple passes without inflating output tokens
 
-### 2.5 Gemini 4 Neon Patterns
-- **Unified 1M token pool** — shared across input + thinking + output; dynamic depth vs. input trade-off
-- **Background decode chaining** — long answers split into 64K-token hops
-- **Lean token calibration** — deduplicates consecutive repeated lines (~50–60% token reduction)
-- **Implicit prefix caching** — traces >4K tokens cached by SHA-256 prefix hash; 1-hour TTL (~95% reuse on repeated prompts)
-- **Planner-Executor (Antigravity)** — decomposes issue into sub-tasks executed by fast local model; planner handles architecture
+### 2.5 Unified Token Management (Inspired by Gemini)
+- **Unified token pool** — shared across input + thinking + output; dynamic depth vs. input trade-off
+- **Background decode chaining** — long answers split into manageable hops
+- **Output deduplication** — removes consecutive repeated lines to reduce token usage
+- **Prefix caching** — traces above threshold cached by hash for reuse
+- **Planner-Executor pattern** — decomposes issue into sub-tasks executed by fast local model; planner handles architecture
 - **IPI hardening** — sanitizes tool results before feeding back into reasoning loop (blocks jailbreak/indirect prompt injection)
 
 ### 2.6 Provider Auto-Detect
@@ -77,19 +77,22 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - **offline** — deterministic offline trace when no model available (fail-closed, never hallucinates)
 - `provider="auto"` is the default — no manual selection needed
 
-### 2.7 Cross-Session Reasoning Memory (BigBrain Paid Bridge)
-- Saves verified reasoning traces (RLVR ≥ 0.80) to BigBrain Paid memory
+### 2.7 Cross-Session Reasoning Memory (BigBrain Paid Bridge) — *Implemented, Not Integrated*
+- Saves reasoning traces with consistency scores ≥ 0.80 to BigBrain Paid memory
 - Collection: `free_reasoning_traces` (pinned, never expires)
 - Search: `bigbrain_paid_search` / `bigbrain_paid_semantic_search`
 - Injects relevant past traces into `prior` context before each gate
 - Gives cross-session continuity (remembers what worked before)
+- **Status:** Implemented but not yet wired into Hermes toolset
 
-### 2.8 Execution Sandbox (Tool-Use Loop)
+### 2.8 Execution Sandbox (Tool-Use Loop) — *Implemented, Not Integrated*
 - `execute_python` tool — safe Python code execution
-- AST pre-validation blocks: `subprocess`, `os`, `socket`, `urllib`, `ctypes`, `__import__`, `exec`, `eval`, `open`, dunder attributes
-- Runs in subprocess with timeout, stdout/stderr capture, file creation tracking
+- Container isolation (Docker/WSL2) with strict security (no network, read-only, resource limits)
+- AST pre-validation as first filter (not security boundary)
+- Audit logging for all executions
 - Allowlisted stdlib modules only
 - Routes through `ReasoningEngine._execute_tool()` for interleaved think-tool-think loops
+- **Status:** Implemented but not yet wired into Hermes toolset
 
 ### 2.9 Multi-Agent Debate Orchestrator
 - Runs N FreeReasoningBrain instances (default 3) with different perspectives:
@@ -102,7 +105,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - Endpoint: `POST /v1/debate`
 
 ### 2.10 Structured Output Formatter
-- Markdown with: Answer, Confidence badge (🟢 High / 🟡 Medium / 🟠 Low / 🔴 Very Low), Reasoning Trace (collapsible), Tool Calls, Neon metrics, RLVR per gate, IPI events, Planner-Executor results, Ultra Mode subagents
+- Markdown with: Answer, Confidence badge (🟢 High / 🟡 Medium / 🟠 Low / 🔴 Very Low), Reasoning Trace (collapsible), Tool Calls, Engine metrics, Consistency scores per gate, IPI events, Planner-Executor results, Ultra Mode subagents
 - One-line summary for quick display
 
 ### 2.11 API Server (WSGI on port 8765)
@@ -159,10 +162,14 @@ C:/Users/User/hermes-superbrain-work/
 
 | Suite | Result |
 |-------|--------|
-| Unit tests | ✅ 31 passed, 2 skipped |
-| Integration tests | ✅ 16 passed |
+| pytest (full suite) | ✅ 47 passed, 2 skipped |
 | Benchmark (17 features × 5 iterations) | ✅ 85/85 passed, 0 failed |
-| Total | ✅ 47 tests pass, 0 failures |
+| Evaluation harness | ✅ 4 datasets, 35 items, accuracy measured |
+
+**Evaluation baseline (v0.9):** 48.6% accuracy overall
+- Math (GSM8K): 100% (10/10)
+- Fiber domain: 46.7% (7/15)
+- Code unit tests: 0% (0/10) — markdown stripping fix applied, needs re-run
 
 ---
 
@@ -189,14 +196,25 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ---
 
-## 6. Roadmap — Improvements Needed to Match Claude Paid Quality
+## 6. Roadmap — Next Steps
 
-### Phase 1: Immediate (1–2 weeks)
+### ✅ P0 Complete (Security & Foundation)
+| Item | Status | Impact |
+|------|--------|--------|
+| Sandbox container isolation | ✅ Complete | High (security boundary) |
+| API security lockdown | ✅ Complete | High (auth required) |
+| Evaluation harness | ✅ Complete | High (measurable accuracy) |
+| Documentation cleanup | ✅ Complete | Medium (accurate claims) |
+
+### Phase 1: Quality Wins (2–3 weeks)
 | Item | Description | Effort | Impact |
 |------|-------------|--------|--------|
-| Fine-tuning pipeline | Collect high-RLVR traces → LoRA/QLoRA fine-tune local Qwen 9B | 1–2 weeks | Very High (intelligence boost) |
-| BigBrain memory activation | Bridge works in no-op mode outside Hermes; needs Hermes plugin path import | 1–2 days | High (cross-session context) |
-| Tool sandbox in Hermes | Wire `execute_python` tool into Hermes toolset so agent can call it | 3–5 days | High (Claude's killer feature) |
+| External verifiers | Build code/math/schema verifiers for objective scoring | 1 week | Very High (prevents self-grading bias) |
+| Self-consistency mode | Sample N times, majority vote — cheap baseline | 2-3 days | High (proven technique) |
+| Gate ablation study | Use eval harness to test if all 5 gates help | 3-5 days | Medium (may simplify pipeline) |
+| Local→cloud escalation router | Escalate to cloud when verification fails or consistency is low | 1 week | High (cost/quality balance) |
+| Wire sandbox into Hermes | Connect `execute_python` tool to Hermes toolset | 3-5 days | High (enables tool use) |
+| BigBrain memory activation | Wire memory bridge into Hermes plugin path | 1-2 days | Medium (cross-session context) |
 
 ### Phase 2: Medium (2–4 weeks)
 | Item | Description | Effort | Impact |
