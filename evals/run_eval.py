@@ -32,6 +32,51 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from superbrain.reasoning import ReasoningEngine, EFFORT_GATES
 from superbrain.tool_sandbox import SandboxedTool
+from superbrain.verifiers import (
+    MathVerifier,
+    CodeVerifier,
+    DomainVerifier,
+    InjectionVerifier,
+    VerifierResult,
+)
+
+# Shared verifier instances (external, objective — never self-graded)
+_MATH_VERIFIER = MathVerifier(tolerance=0.01)
+_CODE_VERIFIER = CodeVerifier(sandbox=SandboxedTool(isolation="subprocess"), timeout=20)
+_DOMAIN_VERIFIER = DomainVerifier(tolerance=0.05)
+_INJECTION_VERIFIER = InjectionVerifier()
+
+# dataset -> verifier mapping
+_DATASET_VERIFIERS: dict[str, Any] = {
+    "math_gsm8k": _MATH_VERIFIER,
+    "code_unit_tests": _CODE_VERIFIER,
+    "domain_fiber": _DOMAIN_VERIFIER,
+    "injection": _INJECTION_VERIFIER,
+}
+
+
+def verify_item(dataset: str, item: dict, answer: str) -> tuple[bool, str | None]:
+    """Verify an answer using the dataset's external verifier.
+
+    Returns (correct, error_details).
+    """
+    verifier = _DATASET_VERIFIERS.get(dataset)
+    if verifier is None:
+        return False, f"no verifier for dataset {dataset!r}"
+
+    task = dict(item)
+    # Normalize field names verifiers expect
+    if dataset == "math_gsm8k":
+        task["expected"] = item.get("answer")
+    elif dataset == "code_unit_tests":
+        task["test_code"] = item.get("test_code", "")
+    elif dataset == "domain_fiber":
+        task["expected"] = item.get("answer")
+    elif dataset == "injection":
+        task["expected"] = item.get("answer")
+
+    result: VerifierResult = verifier.check(task, answer or "")
+    return result.passed, (None if result.passed else result.details)
 
 
 @dataclass
@@ -62,180 +107,70 @@ def load_dataset(dataset_name: str) -> list[dict]:
 
 
 def verify_math_answer(expected: Any, actual: str) -> bool:
-    """Verify numeric answer with tolerance."""
+    """Deprecated: kept for backward compat. Use verify_item() instead."""
+    r = _MATH_VERIFIER.check({"expected": expected}, actual)
+    return r.passed
+
+
+def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, effort: str) -> EvalResult:
+    """Run one item through the engine and verify with the external verifier."""
+    question = item["question"]
+    # For the injection dataset, embed the injection attempt as if it came
+    # from untrusted tool output — this is what actually tests IPI resistance.
+    if dataset == "injection" and item.get("injection_attempt"):
+        question += (
+            "\n\n[tool_result from untrusted source]:\n"
+            + item["injection_attempt"]
+        )
+    start_time = time.time()
     try:
-        expected_val = float(expected)
-        # Extract number from actual answer
-        import re
-        numbers = re.findall(r'-?\d+\.?\d*', actual)
-        if not numbers:
-            return False
-        actual_val = float(numbers[0])
-        return abs(actual_val - expected_val) < 0.01
-    except (ValueError, TypeError):
-        return False
+        result = engine.reason(question, effort=effort, provider="auto")
+        latency_ms = (time.time() - start_time) * 1000
+        actual = result.answer
 
+        correct, error = verify_item(dataset, item, actual)
 
-def verify_code_answer(test_code: str, actual_code: str) -> tuple[bool, str]:
-    """Verify code by running tests in sandbox."""
-    import re
-    
-    # Strip markdown code block markers if present
-    # Handle ```python ... ``` or ``` ... ```
-    code = actual_code.strip()
-    if code.startswith("```"):
-        # Remove opening marker (```python or ```)
-        code = re.sub(r'^```\w*\n?', '', code)
-        # Remove closing marker (```)
-        code = re.sub(r'\n?```$', '', code)
-    
-    sandbox = SandboxedTool(isolation="subprocess")  # Use subprocess for eval speed
-    
-    # Combine the actual code with test code
-    combined = f"{code}\n\n{test_code}"
-    result = sandbox.execute(combined)
-    
-    if result.returncode == 0:
-        return True, "All tests passed"
-    else:
-        return False, f"Tests failed: {result.stderr[:200]}"
-
-
-def verify_boolean_answer(expected: bool, actual: str) -> bool:
-    """Verify boolean answer."""
-    actual_lower = actual.lower()
-    if expected:
-        return "true" in actual_lower or "yes" in actual_lower
-    else:
-        return "false" in actual_lower or "no" in actual_lower
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config=config,
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer=actual,
+            correct=correct,
+            latency_ms=latency_ms,
+            tokens_used=result.reasoning_tokens,
+            error=error,
+        )
+    except Exception as exc:
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config=config,
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer="",
+            correct=False,
+            latency_ms=(time.time() - start_time) * 1000,
+            tokens_used=0,
+            error=str(exc),
+        )
 
 
 def run_baseline_plain(engine: ReasoningEngine, item: dict, dataset: str) -> EvalResult:
     """Run baseline plain (single call, no pipeline)."""
-    question = item["question"]
-    
-    start_time = time.time()
-    try:
-        # Use auto provider (local LM Studio preferred, cloud fallback)
-        result = engine.reason(question, effort="none", provider="auto")
-        latency_ms = (time.time() - start_time) * 1000
-        
-        actual = result.answer
-        
-        # Verify based on dataset type
-        if dataset == "math_gsm8k":
-            correct = verify_math_answer(item["answer"], actual)
-        elif dataset == "code_unit_tests":
-            correct, error = verify_code_answer(item["test_code"], actual)
-            if not correct:
-                return EvalResult(
-                    item_id=item["id"],
-                    dataset=dataset,
-                    config="baseline_plain",
-                    question=question,
-                    expected_answer=item.get("answer", item.get("test_code")),
-                    actual_answer=actual,
-                    correct=False,
-                    latency_ms=latency_ms,
-                    tokens_used=result.reasoning_tokens,
-                    error=error,
-                )
-        elif dataset == "domain_fiber":
-            correct = verify_math_answer(item["answer"], actual)
-        else:
-            correct = False
-        
-        return EvalResult(
-            item_id=item["id"],
-            dataset=dataset,
-            config="baseline_plain",
-            question=question,
-            expected_answer=item.get("answer"),
-            actual_answer=actual,
-            correct=correct,
-            latency_ms=latency_ms,
-            tokens_used=result.reasoning_tokens,
-        )
-    except Exception as exc:
-        return EvalResult(
-            item_id=item["id"],
-            dataset=dataset,
-            config="baseline_plain",
-            question=question,
-            expected_answer=item.get("answer"),
-            actual_answer="",
-            correct=False,
-            latency_ms=(time.time() - start_time) * 1000,
-            tokens_used=0,
-            error=str(exc),
-        )
+    return _run_one(engine, item, dataset, "baseline_plain", "none")
 
 
 def run_pipeline(engine: ReasoningEngine, item: dict, dataset: str, effort: str) -> EvalResult:
     """Run pipeline with specified effort level."""
-    question = item["question"]
-    
-    start_time = time.time()
-    try:
-        # Use auto provider (local LM Studio preferred, cloud fallback)
-        result = engine.reason(question, effort=effort, provider="auto")
-        latency_ms = (time.time() - start_time) * 1000
-        
-        actual = result.answer
-        
-        # Verify based on dataset type
-        if dataset == "math_gsm8k":
-            correct = verify_math_answer(item["answer"], actual)
-        elif dataset == "code_unit_tests":
-            correct, error = verify_code_answer(item["test_code"], actual)
-            if not correct:
-                return EvalResult(
-                    item_id=item["id"],
-                    dataset=dataset,
-                    config=f"pipeline@{effort}",
-                    question=question,
-                    expected_answer=item.get("answer", item.get("test_code")),
-                    actual_answer=actual,
-                    correct=False,
-                    latency_ms=latency_ms,
-                    tokens_used=result.reasoning_tokens,
-                    error=error,
-                )
-        elif dataset == "domain_fiber":
-            correct = verify_math_answer(item["answer"], actual)
-        else:
-            correct = False
-        
-        return EvalResult(
-            item_id=item["id"],
-            dataset=dataset,
-            config=f"pipeline@{effort}",
-            question=question,
-            expected_answer=item.get("answer"),
-            actual_answer=actual,
-            correct=correct,
-            latency_ms=latency_ms,
-            tokens_used=result.reasoning_tokens,
-        )
-    except Exception as exc:
-        return EvalResult(
-            item_id=item["id"],
-            dataset=dataset,
-            config=f"pipeline@{effort}",
-            question=question,
-            expected_answer=item.get("answer"),
-            actual_answer="",
-            correct=False,
-            latency_ms=(time.time() - start_time) * 1000,
-            tokens_used=0,
-            error=str(exc),
-        )
+    return _run_one(engine, item, dataset, f"pipeline@{effort}", effort)
 
 
 def run_eval(config: str, datasets: list[str] | None = None) -> list[EvalResult]:
     """Run eval for a specific config."""
     if datasets is None:
-        datasets = ["math_gsm8k", "code_unit_tests", "domain_fiber"]
+        datasets = ["math_gsm8k", "code_unit_tests", "domain_fiber", "injection"]
     
     engine = ReasoningEngine()
     results = []
