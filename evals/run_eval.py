@@ -105,8 +105,8 @@ def run_baseline_plain(engine: ReasoningEngine, item: dict, dataset: str) -> Eva
     
     start_time = time.time()
     try:
-        # Use offline mode for eval (no actual model call)
-        result = engine.reason(question, effort="none", provider="offline")
+        # Use auto provider (local LM Studio preferred, cloud fallback)
+        result = engine.reason(question, effort="none", provider="auto")
         latency_ms = (time.time() - start_time) * 1000
         
         actual = result.answer
@@ -166,7 +166,8 @@ def run_pipeline(engine: ReasoningEngine, item: dict, dataset: str, effort: str)
     
     start_time = time.time()
     try:
-        result = engine.reason(question, effort=effort, provider="offline")
+        # Use auto provider (local LM Studio preferred, cloud fallback)
+        result = engine.reason(question, effort=effort, provider="auto")
         latency_ms = (time.time() - start_time) * 1000
         
         actual = result.answer
