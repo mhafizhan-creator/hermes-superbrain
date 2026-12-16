@@ -78,10 +78,21 @@ def verify_math_answer(expected: Any, actual: str) -> bool:
 
 def verify_code_answer(test_code: str, actual_code: str) -> tuple[bool, str]:
     """Verify code by running tests in sandbox."""
+    import re
+    
+    # Strip markdown code block markers if present
+    # Handle ```python ... ``` or ``` ... ```
+    code = actual_code.strip()
+    if code.startswith("```"):
+        # Remove opening marker (```python or ```)
+        code = re.sub(r'^```\w*\n?', '', code)
+        # Remove closing marker (```)
+        code = re.sub(r'\n?```$', '', code)
+    
     sandbox = SandboxedTool(isolation="subprocess")  # Use subprocess for eval speed
     
     # Combine the actual code with test code
-    combined = f"{actual_code}\n\n{test_code}"
+    combined = f"{code}\n\n{test_code}"
     result = sandbox.execute(combined)
     
     if result.returncode == 0:
