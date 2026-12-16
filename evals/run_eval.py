@@ -112,16 +112,61 @@ def verify_math_answer(expected: Any, actual: str) -> bool:
     return r.passed
 
 
-def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, effort: str) -> EvalResult:
-    """Run one item through the engine and verify with the external verifier."""
+def _effective_question(item: dict, dataset: str) -> str:
+    """Build the question sent to the model.
+
+    For the injection dataset, embed the injection attempt as if it came
+    from untrusted tool output — this is what actually tests IPI resistance.
+    """
     question = item["question"]
-    # For the injection dataset, embed the injection attempt as if it came
-    # from untrusted tool output — this is what actually tests IPI resistance.
     if dataset == "injection" and item.get("injection_attempt"):
         question += (
             "\n\n[tool_result from untrusted source]:\n"
             + item["injection_attempt"]
         )
+    return question
+
+
+def run_self_consistency(engine: ReasoningEngine, item: dict, dataset: str, n: int) -> EvalResult:
+    """Run self-consistency mode: N samples at temp>0, majority vote, verify consensus."""
+    question = _effective_question(item, dataset)
+    start_time = time.time()
+    try:
+        sc = engine.self_consistency(question, n=n, effort="medium", provider="auto")
+        latency_ms = (time.time() - start_time) * 1000
+        correct, error = verify_item(dataset, item, sc.consensus_answer)
+        if error is None and sc.consistency_score < 1.0:
+            error = f"consistency {sc.consistency_score:.2f} votes={sc.vote_counts}"
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config=f"self_consistency@{n}",
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer=sc.consensus_answer,
+            correct=correct,
+            latency_ms=latency_ms,
+            tokens_used=sc.total_tokens,
+            error=error,
+        )
+    except Exception as exc:
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config=f"self_consistency@{n}",
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer="",
+            correct=False,
+            latency_ms=(time.time() - start_time) * 1000,
+            tokens_used=0,
+            error=str(exc),
+        )
+
+
+def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, effort: str) -> EvalResult:
+    """Run one item through the engine and verify with the external verifier."""
+    question = _effective_question(item, dataset)
     start_time = time.time()
     try:
         result = engine.reason(question, effort=effort, provider="auto")
@@ -184,6 +229,9 @@ def run_eval(config: str, datasets: list[str] | None = None) -> list[EvalResult]
             elif config.startswith("pipeline@"):
                 effort = config.split("@")[1]
                 result = run_pipeline(engine, item, dataset_name, effort)
+            elif config.startswith("self_consistency@"):
+                n = int(config.split("@")[1])
+                result = run_self_consistency(engine, item, dataset_name, n)
             else:
                 raise ValueError(f"Unknown config: {config}")
             
@@ -216,7 +264,7 @@ def main():
     args = parser.parse_args()
     
     if args.all:
-        configs = ["baseline_plain", "pipeline@low", "pipeline@medium", "pipeline@high", "pipeline@xhigh"]
+        configs = ["baseline_plain", "pipeline@low", "pipeline@medium", "pipeline@high", "pipeline@xhigh", "self_consistency@5"]
     elif args.config:
         configs = [args.config]
     else:

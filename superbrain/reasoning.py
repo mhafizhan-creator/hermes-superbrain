@@ -360,6 +360,21 @@ class ReasoningResult:
     executor_results: list = field(default_factory=list)
 
 
+@dataclass
+class SelfConsistencyResult:
+    """Outcome of self-consistency sampling (majority vote over N samples)."""
+    issue: str
+    n_samples: int
+    effort: str
+    provider: str = "local"
+    model: str = ""
+    consensus_answer: str = ""
+    consistency_score: float = 0.0  # winner votes / n_samples
+    vote_counts: dict = field(default_factory=dict)  # vote_key -> count
+    samples: list = field(default_factory=list)  # per-sample: answer, vote_key, tokens
+    total_tokens: int = 0
+
+
 def _tokens(text: str | None) -> int:
     if not text:
         return 1
@@ -457,6 +472,128 @@ class ReasoningEngine:
             tools=tools,
         )
 
+    # ------------------------------------------------------------------ self-consistency
+
+    def self_consistency(
+        self,
+        issue: str,
+        n: int = 5,
+        effort: str = "medium",
+        temperature: float = 0.7,
+        model: str | None = None,
+        cloud_api_key: str | None = None,
+        provider: str | None = None,
+        prev_signature: str = "",
+        tools: list[dict] | None = None,
+    ) -> SelfConsistencyResult:
+        """Self-consistency mode (Wang et al. 2022): sample the pipeline N times
+        at temperature > 0, extract each final answer, take a majority vote.
+
+        A cheap, proven reasoning technique — the baseline that the debate
+        orchestrator must beat at equal compute to justify its cost.
+
+        Vote keys: numeric answers vote by their marker-preferred/last number;
+        everything else votes by normalized text (lowercased, whitespace-collapsed).
+        """
+        issue = (issue or "").strip()
+        model = model or self.model
+        if not issue:
+            return SelfConsistencyResult(
+                issue=issue, n_samples=0, effort=effort, model=model,
+            )
+
+        if provider == "auto" or provider is None:
+            detected = self.detect_backend()
+            provider = detected["provider"]
+            if provider == "offline":
+                cloud_api_key = None
+
+        samples: list[dict] = []
+        votes: dict[str, list[str]] = {}
+        total_tokens = 0
+        sample_provider = provider
+
+        for i in range(max(1, n)):
+            try:
+                # Positional call: reason(issue, effort, model, cloud_api_key, provider, prev_signature, tools, ...)
+                r = self.reason(
+                    issue, effort, model, cloud_api_key, provider,
+                    prev_signature, tools, temperature=temperature,
+                )
+                answer = r.answer or ""
+                sample_provider = r.provider
+                total_tokens += r.reasoning_tokens
+                key = self._extract_vote_key(answer)
+                votes.setdefault(key, []).append(answer)
+                samples.append({
+                    "sample": i + 1,
+                    "answer": answer,
+                    "vote_key": key,
+                    "tokens": r.reasoning_tokens,
+                    "gates": r.gates,
+                })
+            except Exception as exc:
+                logger.warning("self-consistency sample %d failed: %s", i + 1, exc)
+                samples.append({
+                    "sample": i + 1,
+                    "answer": "",
+                    "vote_key": "",
+                    "tokens": 0,
+                    "error": str(exc),
+                })
+
+        if not votes:
+            return SelfConsistencyResult(
+                issue=issue, n_samples=n, effort=effort,
+                provider=sample_provider, model=model,
+                samples=samples, total_tokens=total_tokens,
+            )
+
+        # Majority vote over normalized answer keys
+        winner_key = max(votes, key=lambda k: len(votes[k]))
+        winner_votes = len(votes[winner_key])
+        consensus = votes[winner_key][0]
+        score = winner_votes / max(1, n)
+
+        return SelfConsistencyResult(
+            issue=issue,
+            n_samples=n,
+            effort=effort,
+            provider=sample_provider,
+            model=model,
+            consensus_answer=consensus,
+            consistency_score=score,
+            vote_counts={k: len(v) for k, v in votes.items()},
+            samples=samples,
+            total_tokens=total_tokens,
+        )
+
+    @staticmethod
+    def _extract_vote_key(answer: str) -> str:
+        """Extract a normalized voting key from an answer.
+
+        Numeric answers vote by marker-preferred number, else last number.
+        Everything else votes by normalized text.
+        """
+        import re as _re
+        from superbrain.verifiers import extract_numbers as _extract_numbers
+
+        text = answer or ""
+        marker = _re.search(
+            r"(?:answer|result|total|left|loss|power|distance)\D{0,40}?(-?\d+(?:[.,]\d+)?)",
+            text, _re.IGNORECASE,
+        )
+        if marker:
+            try:
+                return "num:" + repr(float(marker.group(1).replace(",", "")))
+            except ValueError:
+                pass
+        numbers = _extract_numbers(text)
+        if numbers:
+            return "num:" + repr(numbers[-1])
+        normalized = " ".join(text.lower().split())[:300]
+        return "str:" + normalized
+
     # ------------------------------------------------------------------ public API
 
     def reason(
@@ -470,6 +607,7 @@ class ReasoningEngine:
         tools: list[dict] | None = None,
         token_budget_total: int = NEON_TOKEN_POOL,
         planner_mode: bool = False,
+        temperature: float = 0.2,
     ) -> ReasoningResult:
         """Run one Fable+Astra+Neon reasoning pass over *issue*.
 
@@ -598,7 +736,7 @@ class ReasoningEngine:
                 ]
                 try:
                     output, gate_provider = self._call_model(
-                        messages, model=model, cloud_api_key=cloud_api_key
+                        messages, model, cloud_api_key, temperature=temperature
                     )
                     provider = gate_provider
                 except Exception as exc:
@@ -652,7 +790,7 @@ class ReasoningEngine:
                 ]
                 try:
                     output, gate_provider = self._call_model(
-                        messages, model=model, cloud_api_key=cloud_api_key
+                        messages, model, cloud_api_key, temperature=temperature
                     )
                     provider = gate_provider
                 except Exception as exc:
@@ -682,7 +820,7 @@ class ReasoningEngine:
                     ]
                     try:
                         refined, gate_provider = self._call_model(
-                            refine_messages, model=model, cloud_api_key=cloud_api_key
+                            refine_messages, model, cloud_api_key, temperature=temperature
                         )
                         provider = gate_provider
                     except Exception:
@@ -846,7 +984,7 @@ class ReasoningEngine:
         ]
         try:
             output, _prov = self._call_model(
-                messages, model=model, cloud_api_key=cloud_api_key
+                messages, model, cloud_api_key
             )
         except Exception:
             return {"sub_tasks": []}
@@ -886,7 +1024,7 @@ class ReasoningEngine:
         ]
         try:
             output, _prov = self._call_model(
-                messages, model=model, cloud_api_key=cloud_api_key
+                messages, model, cloud_api_key
             )
         except Exception:
             return {"task_id": task.get("task_id", "unknown"), "summary": "offline", "result": ""}
@@ -1035,7 +1173,7 @@ class ReasoningEngine:
             ]
             try:
                 output, _prov = self._call_model(
-                    messages, model=model, cloud_api_key=cloud_api_key
+                    messages, model, cloud_api_key
                 )
             except Exception as exc:  # fail closed
                 logger.debug("Ultra Mode subagent %s failed: %s", sa["id"], exc)
@@ -1066,7 +1204,7 @@ class ReasoningEngine:
 
     # ---------------------------------------------------------------- model calls
 
-    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None) -> tuple[str, str]:
+    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None, temperature: float = 0.2) -> tuple[str, str]:
         """Local LM Studio first, cloud fallback, offline trace last.
 
         Returns (output_text, provider) where provider is one of local/cloud/offline.
@@ -1075,22 +1213,22 @@ class ReasoningEngine:
             return self._offline_reason(messages), "offline"
 
         try:
-            return self._local_chat(messages), "local"
+            return self._local_chat(messages, temperature), "local"
         except Exception as exc:
             logger.debug("local model unreachable (%s); trying cloud", exc)
         key = cloud_api_key or os.getenv("CLOUD_API_KEY", "")
         if key:
             try:
-                return self._cloud_chat(messages, model, key), "cloud"
+                return self._cloud_chat(messages, model, key, temperature), "cloud"
             except Exception as exc:
                 logger.debug("cloud model failed (%s); offline trace", exc)
         return self._offline_reason(messages), "offline"
 
-    def _local_chat(self, messages: list[dict[str, str]]) -> str:
+    def _local_chat(self, messages: list[dict[str, str]], temperature: float = 0.2) -> str:
         last_exc: Exception | None = None
         for attempt in range(1, 4):
             try:
-                return self._local_chat_once(messages)
+                return self._local_chat_once(messages, temperature)
             except Exception as exc:
                 last_exc = exc
                 if attempt < 3:
@@ -1098,9 +1236,9 @@ class ReasoningEngine:
                     _t.sleep(1.0 * attempt)
         raise last_exc or LLMError("local model failed after retries")
 
-    def _local_chat_once(self, messages: list[dict[str, str]]) -> str:
+    def _local_chat_once(self, messages: list[dict[str, str]], temperature: float = 0.2) -> str:
         body = json.dumps(
-            {"model": self.model, "messages": messages, "temperature": 0.2, "stream": False}
+            {"model": self.model, "messages": messages, "temperature": temperature, "stream": False}
         ).encode("utf-8")
         req = urllib.request.Request(
             f"{self.local_url}/v1/chat/completions",
@@ -1119,7 +1257,7 @@ class ReasoningEngine:
             raise RuntimeError("local model returned empty content")
         return content
 
-    def _cloud_chat(self, messages: list[dict[str, str]], model: str, api_key: str) -> str:
+    def _cloud_chat(self, messages: list[dict[str, str]], model: str, api_key: str, temperature: float = 0.2) -> str:
         """Cloud chat with retry/backoff so transient 429/5xx don't abort later gates."""
         prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
         url = _CLOUD_URLS[self.cloud_provider]
@@ -1128,7 +1266,7 @@ class ReasoningEngine:
             headers = {"Content-Type": "application/json"}
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"maxOutputTokens": 1000, "temperature": 0.2},
+                "generationConfig": {"maxOutputTokens": 1000, "temperature": temperature},
             }
         elif self.cloud_provider == "anthropic":
             url = "https://api.anthropic.com/v1/messages"
@@ -1140,10 +1278,10 @@ class ReasoningEngine:
             payload = {"model": model, "max_tokens": 1000, "messages": [{"role": "user", "content": prompt}]}
         elif self.cloud_provider == "cohere":
             headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-            payload = {"model": model, "message": prompt, "max_tokens": 1000, "temperature": 0.2}
+            payload = {"model": model, "message": prompt, "max_tokens": 1000, "temperature": temperature}
         else:  # openai-compatible: openai, deepseek, nvidia, xai, mistral, generic
             headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-            payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 1000, "temperature": 0.2}
+            payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 1000, "temperature": temperature}
 
         last_exc: Exception | None = None
         for attempt in range(1, 4):
@@ -1212,4 +1350,4 @@ _CLOUD_URLS: dict[str, str] = {
     "cohere": "https://api.cohere.ai/v1/chat",
 }
 
-__all__ = ["ReasoningEngine", "ReasoningResult", "ThinkingBlock", "GATES", "EFFORT_GATES"]
+__all__ = ["ReasoningEngine", "ReasoningResult", "SelfConsistencyResult", "ThinkingBlock", "GATES", "EFFORT_GATES"]
