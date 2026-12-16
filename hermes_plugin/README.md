@@ -54,13 +54,15 @@ Wires the FreeReasoningBrain stack into the Hermes Agent toolset as a
 
 ## Verification
 
-`tests/hermes_plugin/` mirrors the gateway's real loader path
+`tests/hermes_plugin/loader_harness.py` mirrors the gateway's real loader path
 (`plugins.context_engine.load_context_engine("reasoning")`) and checks:
 discovery, instantiation, compression lifecycle (threshold trigger), tool
 schemas, sandbox happy path + security block + structured errors,
-`get_status`, and `clone_for_agent`.
+`get_status`, and `clone_for_agent`. (Named without the `test_` prefix so
+pytest does not collect it — it is a diagnostic script, not a unit test.)
 
-Run (from repo root, with hermes-agent on sys.path):
+Run (from repo root; hermes-agent root resolved from %HERMES_AGENT_ROOT% or
+the default Windows location):
 ```
-python tests/hermes_plugin/test_loader_harness.py
+python tests/hermes_plugin/loader_harness.py
 ```
