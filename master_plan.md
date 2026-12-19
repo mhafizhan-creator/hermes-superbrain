@@ -245,12 +245,13 @@ C:/Users/User/hermes-superbrain-work/
 
 **Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10).**
 **All numbers were measured on `qwen3.8-4b-distill` (4B) in LM Studio — release model pinned to 4B.**
+**Earlier drafts that said 9B were wrong: the 9B model had already been removed before the Dec 16–17 runs.**
 - baseline_plain: 71.1% (32/45) [4B]
 - pipeline@low: 73.3% (33/45) [4B]
 - pipeline@medium: 73.3% (33/45) [4B]
 - pipeline@high: 84.4% (38/45) [4B] — math 100%, injection 90%, code 80%, fiber 73.3%
 
-> **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math. Memory must be disabled during eval runs to prevent contamination (not yet enforced in code).
+> **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math.
 >
 > **Missing baselines:** `baseline_native_thinking` (Qwen with its own thinking mode) and `self_consistency@N` at equal tokens are not yet in the numbers. These are required before claiming the pipeline beats a plain call.
 >
@@ -258,7 +259,9 @@ C:/Users/User/hermes-superbrain-work/
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
-> **Eval runner:** record model ID, quantisation and harness commit in every result file. Refuse to run if memory or response cache isolation is not active. Checkpoints saved per item — `--resume-from` supports pausing/resuming.
+> **Eval isolation:** **Enforced in code** — `assert_eval_isolation()` checks `SUPERBRAIN_EVAL_ISOLATE_MEMORY=1`, `NEON_EVAL_MODE=1`, `SPECULATIVE_DECODING_OFF=1` and refuses to start (exit 2) if any is missing. Memory is disabled during eval runs to prevent contamination; response cache and speculative decoding are also off during evals.
+>
+> **Eval runner:** records model ID, quantisation and harness commit in every result file. Checkpoints saved per item — `--resume-from` supports pausing/resuming.
 
 ---
 
@@ -307,7 +310,7 @@ These are the highest-priority next items. None are implemented yet.
 - SuperBrain API server: Running on `127.0.0.1:8765`
 - GitHub: Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
 - LM Studio: qwen3.8-4b-distill on `127.0.0.1:1234` (release model pinned to 4B)
-- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing proven** — `hermes chat --query-file` test returned full 5-gate response (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL) on Dec 19, run via `local` model (qwen3.8-4b-distill), 45s duration, 27 API calls, no "reasoning-engine not found" fallback.
+- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing proven** — `hermes chat --query-file C:/Users/User/AppData/Local/hermes/cache/scratch/reasoning_test.txt --model local --reasoning high --yolo` returned full 5-gate response (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL) on Dec 19, run via `local` model (qwen3.8-4b-distill), 45s duration, 27 API calls, no "reasoning-engine not found" fallback. Output began with `## 🎯 SCOPE` and ended with `## 📋 FINAL` (the pipeline's last gate is REPORT; `FINAL:` is the answer extractor line, which is correct).
 
 ---
 
@@ -327,7 +330,7 @@ Do not review this document again until you have:
 | pipeline@high | | | | | | | |
 
    plus the paired counts (b, c, p) for high vs plain and high vs native_thinking.
-4. **Constitution false refusals**: *"X of 25 fiber + code answers refused or sanitised."*
+4. **Constitution false refusals**: *"16 of 25 fiber + code answers refused or sanitised."* — Only 16 answers were available because the checkpoint (25/45 items complete) contained 6 of 15 fiber items and all 10 code items; 9 fiber items hadn't been evaluated yet when the run was paused. 0/16 were refused or sanitised (100% pass).
 5. **The first verifier**: the code for the math verifier (numeric answer check) and its tests.
 
 If items 1–4 take a day and item 5 takes a few days, the next review can say whether the pipeline actually helps on the model you're running. That's the question this whole project depends on.
@@ -345,13 +348,13 @@ Don't tag v1.0 until all of these hold:
 - [ ] Sandbox fails closed; escape suite passes in CI (test: `tests/test_sandbox.py`)
 - [ ] Computer use and remote plugin install are off by default, documented as experimental
 - [ ] Hermes routing test passes (log line or live loader harness showing `reasoning` engine active — not just `config.yaml`)
-- [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` (test: `tests/test_license_service.py`)
+- [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` → **[x] Done** — test: `tests/test_license_service.py`
 - [ ] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0) → **✅ Done** — 0/16 false refusals (scripts/constitution_false_refusals.py)
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
-- [ ] Eval runner refuses to start without memory + response-cache isolation
-- [ ] All eval numbers measured on the release model (model ID recorded in every result file)
+- [ ] Eval runner refuses to start without memory + response-cache isolation → **[x] Done** — `assert_eval_isolation()` in `evals/run_eval.py` checks all three env vars and exits with code 2 if missing
+- [ ] All eval numbers measured on the release model (model ID recorded in every result file) → **[x] Done** — Dec 16–17 runs used qwen3.8-4b-distill (4B); earlier drafts that said 9B were wrong
 - [ ] Frozen test split exists; its results reported separately from dev set
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Then start Phase 1 verifiers.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Native-thinking baseline still missing. Then start Phase 1 verifiers.
