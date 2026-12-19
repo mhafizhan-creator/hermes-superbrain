@@ -354,4 +354,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B). Re-run the full eval matrix with native-thinking and tokens/latency; prove Hermes routing with a log line, not config.yaml; measure the constitution filter's false refusals on fiber and code; add test names to every ✅; then start Phase 1 verifiers.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Prove Hermes routing with a log line; measure the constitution filter's false refusals on fiber and code; add test names to every ✅; then start Phase 1 verifiers.
