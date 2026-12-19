@@ -258,7 +258,7 @@ C:/Users/User/hermes-superbrain-work/
 - pipeline@medium: 73.3% (33/45) [4B]
 - pipeline@high: 84.4% (38/45) [4B] — math 100%, injection 90%, code 80%, fiber 73.3%
 - native_thinking: 93.3% (42/45) [4B] — model's own thinking mode, no pipeline gates
-- self_consistency@5: ~91.1% (41/45) [4B] — 5-sample majority vote on native_thinking
+- self_consistency@5: 88.9% (40/45) [4B] — 5-sample majority vote, slower (163s/item) and LESS accurate than native_thinking
 - pipeline@none (report-only): 91.7% (11/12) [4B] — ablation on 3 items/dataset
 
 > **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math.
@@ -306,13 +306,13 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ### Phase 1: Quality Wins (2–3 weeks) — 🟡 Partially Complete
 
-Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py`). Code verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 5 tests added). Escalation router exists (`superbrain/escalation.py`, `tests/test_escalation.py`). Self-consistency method exists (`superbrain/reasoning.py`, `tests/test_self_consistency.py`).
+Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 34 tests). Code verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 5 tests added). Escalation router exists (`superbrain/escalation.py`, `tests/test_escalation.py`). Self-consistency@N exists (`superbrain/reasoning.py`, `tests/test_self_consistency.py`, measured at 88.9% on 45 items — slower AND less accurate than native_thinking alone).
 
 Items remaining:
 
-- Self-consistency@N on native_thinking — Sample N answers, vote on `FINAL:`, report agreement vs correctness — 3 days — High (cheapest likely accuracy gain; produces router signal)
 - Gate ablation on full 45 items — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively — 1 week — Medium (confirm on full set)
 - Local→cloud escalation router — Escalate when agreement < threshold or verifier fails — 1 week — High (cost/quality balance)
+- Frozen test split — 45 items used for both tuning and judging; split into dev set (tuning) and frozen test set (run rarely) — 2 days — Medium
 
 ---
 
@@ -370,4 +370,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, ~91.1% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — full ablation (45 items), escalation router, frozen test split remaining. Native_thinking should be default on 4B; gates as optional explain mode.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — full ablation (45 items), escalation router, frozen test split remaining. Native_thinking is DEFAULT on 4B (93.3%, beats everything at 1/60th the latency); gates as optional explain mode only.
