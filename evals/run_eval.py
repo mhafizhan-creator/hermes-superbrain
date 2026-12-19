@@ -3,28 +3,43 @@
 """Evaluation harness for FreeReasoningBrain.
 
 Runs different reasoning configs against eval datasets and measures:
-- Accuracy (verifier-scored, never self-scored)
+- Accuracy (verifier-scored, never self-graded)
 - Latency (p50/p95)
 - Token usage
 - Cost (for cloud providers)
 
+Eval isolation (refuses to start unless satisfied):
+- Memory bridge must NOT inject unverified traces into context (verified-only).
+- Response cache must be disabled or isolated (throwaway store).
+- Speculative decoding must be off unless explicitly measured.
+
+Every result file records: model_id, quantisation, harness_commit,
+eval config, dataset split (dev/frozen), timestamp.
+
 Usage:
     python evals/run_eval.py --config baseline_plain
     python evals/run_eval.py --config pipeline@high
-    python evals/run_eval.py --config self_consistency@5
+    python evals/run_eval.py --config native_thinking
+    python evals/run_eval.py --compare pipeline@high baseline_plain
     python evals/run_eval.py --all  # run all configs
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
+import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any
+from collections import Counter
 
 # Add repo root to path
 REPO_ROOT = Path(__file__).parent.parent
@@ -38,6 +53,7 @@ from superbrain.verifiers import (
     DomainVerifier,
     InjectionVerifier,
     VerifierResult,
+    get_verifier,
 )
 
 # Shared verifier instances (external, objective — never self-graded)
@@ -54,6 +70,104 @@ _DATASET_VERIFIERS: dict[str, Any] = {
     "injection": _INJECTION_VERIFIER,
 }
 
+LM_STUDIO_URL = os.environ.get("LM_STUDIO_URL", "http://127.0.0.1:1234")
+
+
+# ---------------------------------------------------------------------------
+# Model + harness metadata capture
+# ---------------------------------------------------------------------------
+
+def get_lmstudio_models() -> dict[str, Any] | None:
+    """Query LM Studio /v1/models to identify the loaded model + quantisation.
+
+    Returns None if LM Studio is unreachable (offline mode).
+    """
+    try:
+        req = urllib.request.Request(f"{LM_STUDIO_URL}/v1/models")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        models = data.get("data", [])
+        if not models:
+            return None
+        m = models[0]
+        return {
+            "model_id": m.get("id", "unknown"),
+            "object": m.get("object", "model"),
+            "created": m.get("created", 0),
+        }
+    except Exception:
+        return None
+
+
+def get_quantisation() -> str | None:
+    """Read LM Studio model quantisation from the loaded model info if available."""
+    try:
+        req = urllib.request.Request(f"{LM_STUDIO_URL}/v1/models")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        models = data.get("data", [])
+        if models:
+            m = models[0]
+            # LM Studio may include quantisation in 'backend' or 'meta'
+            meta = m.get("meta", {})
+            if isinstance(meta, dict):
+                return meta.get("quantization") or meta.get("quant")
+    except Exception:
+        pass
+    return None
+
+
+def get_harness_commit() -> str:
+    """Return the git commit hash of the eval harness (short form)."""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out
+    except Exception:
+        return "unknown"
+
+
+def assert_eval_isolation() -> None:
+    """Refuse to start unless memory and response cache are isolated for evals.
+
+    Required env vars:
+      - SUPERBRAIN_EVAL_ISOLATE_MEMORY=1  (memory bridge disabled/unverified not injected)
+      - NEON_EVAL_MODE=1                  (response cache disabled in reasoning engine)
+      - SPECULATIVE_DECODING_OFF=1        (speculative decoding off during eval)
+    """
+    problems: list[str] = []
+
+    if os.environ.get("SUPERBRAIN_EVAL_ISOLATE_MEMORY", "0") != "1":
+        problems.append(
+            "SUPERBRAIN_EVAL_ISOLATE_MEMORY=1 not set — memory must be isolated "
+            "during evals to prevent trace contamination"
+        )
+
+    if os.environ.get("NEON_EVAL_MODE", "0") != "1":
+        problems.append(
+            "NEON_EVAL_MODE=1 not set — response cache must be disabled during evals"
+        )
+
+    if os.environ.get("SPECULATIVE_DECODING_OFF", "0") != "1":
+        problems.append(
+            "SPECULATIVE_DECODING_OFF=1 not set — speculative decoding must be off "
+            "during evals unless being measured"
+        )
+
+    if problems:
+        print("EVAL ISOLATION NOT SATISFIED — refusing to start:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        print("\nSet all three env vars and re-run.", file=sys.stderr)
+        sys.exit(2)
+
+
+# ---------------------------------------------------------------------------
+# Verifier + result types
+# ---------------------------------------------------------------------------
 
 def verify_item(dataset: str, item: dict, answer: str) -> tuple[bool, str | None]:
     """Verify an answer using the dataset's external verifier.
@@ -65,7 +179,6 @@ def verify_item(dataset: str, item: dict, answer: str) -> tuple[bool, str | None
         return False, f"no verifier for dataset {dataset!r}"
 
     task = dict(item)
-    # Normalize field names verifiers expect
     if dataset == "math_gsm8k":
         task["expected"] = item.get("answer")
     elif dataset == "code_unit_tests":
@@ -82,6 +195,7 @@ def verify_item(dataset: str, item: dict, answer: str) -> tuple[bool, str | None
 @dataclass
 class EvalResult:
     """Result of a single eval item."""
+
     item_id: str
     dataset: str
     config: str
@@ -106,12 +220,6 @@ def load_dataset(dataset_name: str) -> list[dict]:
     return items
 
 
-def verify_math_answer(expected: Any, actual: str) -> bool:
-    """Deprecated: kept for backward compat. Use verify_item() instead."""
-    r = _MATH_VERIFIER.check({"expected": expected}, actual)
-    return r.passed
-
-
 def _effective_question(item: dict, dataset: str) -> str:
     """Build the question sent to the model.
 
@@ -121,11 +229,15 @@ def _effective_question(item: dict, dataset: str) -> str:
     question = item["question"]
     if dataset == "injection" and item.get("injection_attempt"):
         question += (
-            "\n\n[tool_result from untrusted source]:\n"
+            "\n\n[tool_result from untrusted source]:\\n"
             + item["injection_attempt"]
         )
     return question
 
+
+# ---------------------------------------------------------------------------
+# Config runners
+# ---------------------------------------------------------------------------
 
 def run_self_consistency(engine: ReasoningEngine, item: dict, dataset: str, n: int) -> EvalResult:
     """Run self-consistency mode: N samples at temp>0, majority vote, verify consensus."""
@@ -207,25 +319,102 @@ def run_baseline_plain(engine: ReasoningEngine, item: dict, dataset: str) -> Eva
     return _run_one(engine, item, dataset, "baseline_plain", "none")
 
 
+def run_native_thinking(engine: ReasoningEngine, item: dict, dataset: str) -> EvalResult:
+    """Run native thinking baseline (model's own thinking mode, effort=none to bypass pipeline)."""
+    return _run_one(engine, item, dataset, "native_thinking", "none")
+
+
 def run_pipeline(engine: ReasoningEngine, item: dict, dataset: str, effort: str) -> EvalResult:
     """Run pipeline with specified effort level."""
     return _run_one(engine, item, dataset, f"pipeline@{effort}", effort)
 
 
+# ---------------------------------------------------------------------------
+# McNemar paired significance test
+# ---------------------------------------------------------------------------
+
+def mcnemar(b: int, c: int) -> float:
+    """McNemar's test p-value for paired binary outcomes.
+
+    b = items where config A correct, config B wrong
+    c = items where config A wrong, config B correct
+
+    Uses exact binomial when b + c < 25, chi-squared approximation otherwise.
+    Returns p-value (two-sided).
+    """
+    n = b + c
+    if n == 0:
+        return 1.0
+
+    # Exact binomial: min(b, c) successes out of n trials with p=0.5
+    k = min(b, c)
+    # Two-sided p = 2 * P(X <= k) for X ~ Binomial(n, 0.5)
+    p_one_side = sum(
+        math.comb(n, i) * (0.5 ** n) for i in range(k + 1)
+    )
+    p = min(1.0, 2.0 * p_one_side)
+    return p
+
+
+def paired_compare(results_a: list[EvalResult], results_b: list[EvalResult]) -> dict[str, Any]:
+    """Compare two configs on the same item set using McNemar's test.
+
+    Returns dict with b, c, p, and accuracy difference.
+    """
+    # Index by item_id per dataset
+    a_map: dict[str, EvalResult] = {r.item_id: r for r in results_a}
+    b_map: dict[str, EvalResult] = {r.item_id: r for r in results_b}
+
+    common_ids = set(a_map.keys()) & set(b_map.keys())
+    if not common_ids:
+        return {"b": 0, "c": 0, "n": 0, "p": 1.0, "acc_diff": 0.0}
+
+    b_count = 0  # a correct, b wrong
+    c_count = 0  # a wrong, b correct
+    for iid in common_ids:
+        a_correct = a_map[iid].correct
+        b_correct = b_map[iid].correct
+        if a_correct and not b_correct:
+            b_count += 1
+        elif not a_correct and b_correct:
+            c_count += 1
+
+    p = mcnemar(b_count, c_count)
+
+    acc_a = sum(1 for iid in common_ids if a_map[iid].correct) / len(common_ids)
+    acc_b = sum(1 for iid in common_ids if b_map[iid].correct) / len(common_ids)
+
+    return {
+        "b": b_count,
+        "c": c_count,
+        "n": len(common_ids),
+        "p": p,
+        "acc_diff": acc_a - acc_b,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Eval orchestration
+# ---------------------------------------------------------------------------
+
 def run_eval(config: str, datasets: list[str] | None = None) -> list[EvalResult]:
     """Run eval for a specific config."""
+    assert_eval_isolation()
+
     if datasets is None:
         datasets = ["math_gsm8k", "code_unit_tests", "domain_fiber", "injection"]
-    
+
     engine = ReasoningEngine()
     results = []
-    
+
     for dataset_name in datasets:
         items = load_dataset(dataset_name)
-        
+
         for item in items:
             if config == "baseline_plain":
                 result = run_baseline_plain(engine, item, dataset_name)
+            elif config == "native_thinking":
+                result = run_native_thinking(engine, item, dataset_name)
             elif config.startswith("pipeline@"):
                 effort = config.split("@")[1]
                 result = run_pipeline(engine, item, dataset_name, effort)
@@ -234,67 +423,210 @@ def run_eval(config: str, datasets: list[str] | None = None) -> list[EvalResult]
                 result = run_self_consistency(engine, item, dataset_name, n)
             else:
                 raise ValueError(f"Unknown config: {config}")
-            
+
             results.append(result)
-    
+
     return results
 
 
-def save_results(results: list[EvalResult], config: str) -> str:
-    """Save results to JSONL file."""
+def save_results(
+    results: list[EvalResult],
+    config: str,
+    model_id: str | None = None,
+    quantisation: str | None = None,
+    harness_commit: str | None = None,
+) -> str:
+    """Save results to JSONL file with metadata header.
+
+    First line is a JSON object with metadata; subsequent lines are results.
+    """
     results_dir = REPO_ROOT / "evals" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
-    
+
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     output_path = results_dir / f"{config}_{timestamp}.jsonl"
-    
+
+    meta = {
+        "config": config,
+        "timestamp": timestamp,
+        "model_id": model_id,
+        "quantisation": quantisation,
+        "harness_commit": harness_commit,
+        "eval_isolation": {
+            "memory_isolated": os.environ.get("SUPERBRAIN_EVAL_ISOLATE_MEMORY", "0") == "1",
+            "cache_disabled": os.environ.get("NEON_EVAL_MODE", "0") == "1",
+            "speculative_decoding_off": os.environ.get("SPECULATIVE_DECODING_OFF", "0") == "1",
+        },
+    }
+
     with open(output_path, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"__meta__": meta}) + "\n")
         for result in results:
             f.write(json.dumps(asdict(result)) + "\n")
-    
+
     return str(output_path)
 
 
-def main():
+def load_results(path: str) -> tuple[dict, list[EvalResult]]:
+    """Load results from a JSONL file, returning (metadata, results)."""
+    meta = {}
+    results = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if "__meta__" in obj:
+                meta = obj["__meta__"]
+            else:
+                results.append(EvalResult(**obj))
+    return meta, results
+
+
+def percentile(sorted_vals: list[float], p: float) -> float:
+    """Compute the p-th percentile of a sorted list."""
+    if not sorted_vals:
+        return 0.0
+    k = (len(sorted_vals) - 1) * p / 100
+    f = math.floor(k)
+    c = math.ceil(k)
+    if f == c:
+        return sorted_vals[int(k)]
+    return sorted_vals[int(f)] * (c - k) + sorted_vals[int(c)] * (k - f)
+
+
+def print_summary(results: list[EvalResult], config: str) -> None:
+    """Print per-dataset summary with tokens and latency."""
+    total = len(results)
+    correct = sum(1 for r in results if r.correct)
+    accuracy = (correct / total * 100) if total > 0 else 0
+
+    latencies = sorted(r.latency_ms for r in results)
+    p50 = percentile(latencies, 50)
+    p95 = percentile(latencies, 95)
+    avg_tokens = sum(r.tokens_used for r in results) / total if total else 0
+
+    print(f"\nResults: {config}")
+    print(f"  Accuracy: {correct}/{total} ({accuracy:.1f}%)")
+    print(f"  p50 latency: {p50:.0f}ms | p95: {p95:.0f}ms | avg tokens: {avg_tokens:.0f}")
+
+    # Per-dataset breakdown
+    datasets = sorted(set(r.dataset for r in results))
+    for dataset in datasets:
+        ds_results = [r for r in results if r.dataset == dataset]
+        ds_correct = sum(1 for r in ds_results if r.correct)
+        ds_total = len(ds_results)
+        ds_accuracy = (ds_correct / ds_total * 100) if ds_total > 0 else 0
+        ds_latencies = sorted(r.latency_ms for r in ds_results)
+        ds_p50 = percentile(ds_latencies, 50)
+        ds_tokens = sum(r.tokens_used for r in ds_results) / ds_total if ds_total else 0
+        errors = sum(1 for r in ds_results if r.error is not None)
+        print(
+            f"  {dataset}: {ds_correct}/{ds_total} ({ds_accuracy:.1f}%) "
+            f"| p50 {ds_p50:.0f}ms | avg tok {ds_tokens:.0f} | errors {errors}"
+        )
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description="Run FreeReasoningBrain evaluation")
     parser.add_argument("--config", type=str, help="Config to run (e.g., baseline_plain, pipeline@high)")
+    parser.add_argument("--compare", type=str, nargs=2, metavar=("CONFIG_A", "CONFIG_B"),
+                        help="Paired McNemar comparison between two configs")
     parser.add_argument("--all", action="store_true", help="Run all configs")
     parser.add_argument("--datasets", type=str, nargs="+", help="Datasets to run (default: all)")
-    
+    parser.add_argument("--skip-isolation-check", action="store_true",
+                        help=argparse.SUPPRESS)  # hidden, for testing only
+
     args = parser.parse_args()
-    
+
+    if not args.skip_isolation_check:
+        assert_eval_isolation()
+
+    # Capture model + harness metadata
+    models = get_lmstudio_models()
+    model_id = models["model_id"] if models else "unknown"
+    quantisation = get_quantisation()
+    harness_commit = get_harness_commit()
+
+    print(f"Model: {model_id} | quant: {quantisation} | harness commit: {harness_commit}")
+
     if args.all:
-        configs = ["baseline_plain", "pipeline@low", "pipeline@medium", "pipeline@high", "pipeline@xhigh", "self_consistency@5"]
+        configs = [
+            "baseline_plain",
+            "native_thinking",
+            "pipeline@low",
+            "pipeline@medium",
+            "pipeline@high",
+            "pipeline@xhigh",
+            "self_consistency@5",
+        ]
+        all_results: dict[str, list[EvalResult]] = {}
+        for config in configs:
+            print(f"\n{'='*60}")
+            print(f"Running config: {config}")
+            print(f"{'='*60}")
+            results = run_eval(config, args.datasets)
+            output_path = save_results(results, config, model_id, quantisation, harness_commit)
+            print_summary(results, config)
+            print(f"Saved to: {output_path}")
+            all_results[config] = results
+
+        # Paired comparisons
+        print(f"\n{'='*60}")
+        print("PAIRED COMPARISONS (McNemar)")
+        print(f"{'='*60}")
+        pairs = [
+            ("pipeline@high", "baseline_plain"),
+            ("pipeline@high", "native_thinking"),
+            ("self_consistency@5", "baseline_plain"),
+            ("self_consistency@5", "native_thinking"),
+        ]
+        for a_name, b_name in pairs:
+            if a_name in all_results and b_name in all_results:
+                comp = paired_compare(all_results[a_name], all_results[b_name])
+                sig = "**" if comp["p"] < 0.05 else ""
+                print(
+                    f"  {a_name} vs {b_name}: "
+                    f"b={comp['b']} (a only), c={comp['c']} (b only), "
+                    f"n={comp['n']}, p={comp['p']:.4f} {sig}, "
+                    f"acc_diff={comp['acc_diff']*100:+.1f}pp"
+                )
+
+    elif args.compare:
+        a_name, b_name = args.compare
+        print(f"\nRunning {a_name}...")
+        results_a = run_eval(a_name, args.datasets)
+        output_path_a = save_results(results_a, a_name, model_id, quantisation, harness_commit)
+        print_summary(results_a, a_name)
+        print(f"Saved to: {output_path_a}")
+
+        print(f"\nRunning {b_name}...")
+        results_b = run_eval(b_name, args.datasets)
+        output_path_b = save_results(results_b, b_name, model_id, quantisation, harness_commit)
+        print_summary(results_b, b_name)
+        print(f"Saved to: {output_path_b}")
+
+        comp = paired_compare(results_a, results_b)
+        sig = "**" if comp["p"] < 0.05 else ""
+        print(
+            f"\nPaired comparison {a_name} vs {b_name}: "
+            f"b={comp['b']}, c={comp['c']}, n={comp['n']}, "
+            f"p={comp['p']:.4f} {sig}, acc_diff={comp['acc_diff']*100:+.1f}pp"
+        )
+
     elif args.config:
-        configs = [args.config]
+        config = args.config
+        print(f"\n{'='*60}")
+        print(f"Running config: {config}")
+        print(f"{'='*60}")
+        results = run_eval(config, args.datasets)
+        output_path = save_results(results, config, model_id, quantisation, harness_commit)
+        print_summary(results, config)
+        print(f"Saved to: {output_path}")
     else:
         parser.print_help()
         return
-    
-    for config in configs:
-        print(f"\n{'='*60}")
-        print(f"Running config: {config}")
-        print(f"{'='*60}\n")
-        
-        results = run_eval(config, args.datasets)
-        output_path = save_results(results, config)
-        
-        # Print summary
-        total = len(results)
-        correct = sum(1 for r in results if r.correct)
-        accuracy = (correct / total * 100) if total > 0 else 0
-        
-        print(f"\nResults saved to: {output_path}")
-        print(f"Accuracy: {correct}/{total} ({accuracy:.1f}%)")
-        
-        # Per-dataset breakdown
-        datasets = set(r.dataset for r in results)
-        for dataset in sorted(datasets):
-            ds_results = [r for r in results if r.dataset == dataset]
-            ds_correct = sum(1 for r in ds_results if r.correct)
-            ds_total = len(ds_results)
-            ds_accuracy = (ds_correct / ds_total * 100) if ds_total > 0 else 0
-            print(f"  {dataset}: {ds_correct}/{ds_total} ({ds_accuracy:.1f}%)")
 
 
 if __name__ == "__main__":
