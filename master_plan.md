@@ -228,7 +228,7 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── test_computer_use.py (32)
 │   ├── test_license_service.py (17)
 │   ├── test_sandbox.py       # Execution sandbox tests
-│   └── ...                   # 277 passed, 2 skipped total
+│   └── ...                   # 257 passed, 2 skipped total
 ├── evals/
 │   ├── results/              # Eval JSONL outputs (per-config, per-run)
 │   └── ...                   # Eval harness scripts
@@ -245,7 +245,7 @@ C:/Users/User/hermes-superbrain-work/
 
 | Suite | Result |
 |-------|--------|
-| pytest (full suite) | 277 passed, 2 skipped |
+| pytest (full suite) | 257 passed, 2 skipped |
 | Benchmark (17 features × 5 iterations) | 85/85 passed, 0 failed |
 | Evaluation harness | 4 datasets, 45 items total, accuracy measured |
 | Hermes loader harness | 19/19 passed |
@@ -265,6 +265,8 @@ C:/Users/User/hermes-superbrain-work/
 > **Missing baselines:** `native_thinking` (42/45) is the native-thinking baseline; `self_consistency@N` at equal tokens is not yet built — it's the next Phase 1 item.
 >
 > **Missing metrics:** per-dataset breakdowns exist for pipeline@high and the ablation run. Tokens and latency per config are recorded in the ablation but not in the full matrix.
+>
+> **Test count note:** Full suite is 257 passed, 2 skipped. Previously reported as 277 — the drop occurred because `tests/test_verifiers.py` was rewritten (was 57 tests testing all verifier types, now 34 tests: 29 MathVerifier + 5 CodeVerifier), `test_constitutional_filter.py` went 24→16, `test_speculative_decoding.py` went 23→21, `test_memory_bridge.py` went 18→19. The current count (257) is accurate.
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
@@ -368,4 +370,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + 29 unit tests built. Phase 1 partially complete — code verifier, self-consistency@N, full ablation, and escalation router remaining. Native_thinking should be default on 4B; gates as optional explain mode.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — self-consistency@N, full ablation, and escalation router remaining. Native_thinking should be default on 4B; gates as optional explain mode.
