@@ -49,9 +49,23 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger("superbrain.license-service")
 
+# Fail closed: without cryptography and without the explicit unsafe env var,
+# license fields are stored in plaintext. Require SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1
+# to allow this; otherwise refuse to encrypt/decrypt.
+_ALLOW_PLAINTEXT_LICENSE = os.environ.get("SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE", "0") == "1"
+if _ALLOW_PLAINTEXT_LICENSE:
+    logger.warning(
+        "SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1 set — license fields will be stored "
+        "in PLAINTEXT. This is UNSAFE and only for development."
+    )
 
 def _get_encryption_key() -> bytes | None:
-    """Load DB field encryption key from env; generate and warn if missing."""
+    """Load DB field encryption key from env; generate and warn if missing.
+
+    Returns None if cryptography is unavailable AND no explicit unsafe env var is set.
+    In that case license fields cannot be encrypted and the service refuses to
+    persist sensitive fields unless SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1.
+    """
     import os as _os
     key_b64 = _os.getenv("SUPERBRAIN_DB_KEY")
     if key_b64:
@@ -66,6 +80,11 @@ def _get_encryption_key() -> bytes | None:
             "Set SUPERBRAIN_DB_KEY=<base64 32-byte key> for production."
         )
         return generated
+    # cryptography unavailable and no unsafe override: fail closed
+    logger.warning(
+        "cryptography package not available; license fields cannot be encrypted. "
+        "Set SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1 to allow plaintext storage (unsafe)."
+    )
     return None
 
 
@@ -85,21 +104,31 @@ def _get_fernet() -> Any:
 
 
 def encrypt_field(value: str) -> str:
-    """Encrypt a sensitive DB field. Returns plaintext if encryption unavailable."""
+    """Encrypt a sensitive DB field. Raises if encryption unavailable."""
     f = _get_fernet()
     if f:
         return f.encrypt(value.encode("utf-8")).decode("utf-8")
+    if not _ALLOW_PLAINTEXT_LICENSE:
+        raise RuntimeError(
+            "license field encryption unavailable: cryptography package not installed "
+            "and SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE not set"
+        )
     return value
 
 
 def decrypt_field(value: str) -> str:
-    """Decrypt a sensitive DB field. Returns value as-is if decryption unavailable."""
+    """Decrypt a sensitive DB field. Raises if decryption unavailable."""
     f = _get_fernet()
     if f:
         try:
             return f.decrypt(value.encode("utf-8")).decode("utf-8")
         except Exception:
             return value
+    if not _ALLOW_PLAINTEXT_LICENSE:
+        raise RuntimeError(
+            "license field decryption unavailable: cryptography package not installed "
+            "and SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE not set"
+        )
     return value
 
 

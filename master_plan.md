@@ -91,7 +91,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - **Only verified traces are injected.** Unverified entries (`verified: False`) are stored but never injected, preventing a self-grading feedback loop.
 - Tool output is **stripped** before saving (answer capped at 2000 chars; tool results are not stored)
 - Traces visible to the agent's own `bigbrain_paid_search` tool
-- Status: Integrated and verified against live DB (save/search/inject/cleanup)
+- Status: Integrated and verified against live DB (save/search/inject/cleanup). **Injection is inactive** — no verified traces exist yet (external verifiers not yet built), so nothing is ever injected. Mark `verified=True` only after verifiers pass a trace.
 
 > **Eval safety:** Memory is disabled or pointed at a throwaway DB during eval runs to prevent contamination. A separate "memory on" config measures memory on purpose. **Not yet enforced in code** — eval runner does not yet isolate memory DB.
 
@@ -158,7 +158,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 ### 2.14 Paid Tier — ✅ Done (Business)
 
-- Fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (Fernet — requires optional `cryptography` package; falls back to plaintext if unavailable), HTTP validation server on port 5543
+- Fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (**Fernet** from `cryptography` package — optional dependency; **fails closed** without it unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` is set), HTTP validation server on port 5543
 - 17 unit tests
 - **MIT license + license DRM check can be removed; document honestly.** Pricing: superbrain + LM Studio/Ollama = **FREE forever locally**. Licensing applies to hosted/cloud deployment features only.
 
@@ -169,13 +169,15 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - **Hardware note:** on a single 8 GB GPU, a second draft model cannot be staged. Draft and verify run on the same model via the same HTTP API, so there is no KV-cache speedup — drafting costs roughly the same as verifying. Measure latency with speculation on vs off before keeping; remove if it does not reduce wall-clock time. LM Studio's own speculative decoding with a tiny draft model is the alternative if VRAM allows.
 - **EXPERIMENTAL:** off by default. Enable only after measuring latency improvement.
 
-### 2.16 Constitutional Safety Filter — ✅ Done
+### 2.16 Constitutional Safety Filter — 🟡 Partial (EXPERIMENTAL)
 
 - `superbrain/constitution.py` — fail-checked before answers leave the engine
 - 5 default principles (harmful content, dangerous medical advice, PII, hate/harassment, self-harm)
 - Pure regex matching — no model calls, ~0 compute cost
 - Fail-closed: refuse (high severity), sanitize (medium), pass (clean)
 - Wired into `reason()` with no behavior change when unset
+- **EXPERIMENTAL:** regex rules are blunt; fiber-domain terms like "kill" (kill a process), "cut", "burn" (fusion splicer), "laser safety", "attack" (your own ATTACK gate), PII-like serial numbers/circuit IDs can trigger false refusals. **False-refusal rate not yet measured.** Run the fiber + code eval sets with the filter on and count refusals/sanitised answers; target ≈ 0.
+- Filter applies to the **final answer only**, not internal gate text (the ATTACK gate must not be flagged).
 - 24 unit tests
 
 ---
@@ -240,7 +242,11 @@ C:/Users/User/hermes-superbrain-work/
 | Evaluation harness | 4 datasets, 45 items total, accuracy measured |
 | Hermes loader harness | 19/19 passed |
 
-**Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10):**
+**Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10).**
+**All numbers were measured on `qwen3.5-9b` (9B model) in LM Studio. LM Studio now runs**
+**`qwen3.8-4b-distill` (4B). The 4B model can behave very differently — weaker at multi-step**
+**reasoning and long multi-gate prompts, and sometimes ignores format instructions like the**
+**`FINAL:` line. The pipeline's +13-point gain on 9B may shrink, vanish or reverse on 4B.**
 - baseline_plain: 71.1% (32/45)
 - pipeline@low: 73.3% (33/45)
 - pipeline@medium: 73.3% (33/45)
@@ -251,6 +257,12 @@ C:/Users/User/hermes-superbrain-work/
 > **Missing baselines:** `baseline_native_thinking` (Qwen with its own thinking mode) and `self_consistency@N` at equal tokens are not yet in the numbers. These are required before claiming the pipeline beats a plain call.
 >
 > **Missing metrics:** per-dataset breakdowns exist only for pipeline@high. Tokens and latency per config are not yet recorded. Add these before drawing conclusions about cost/quality trade-offs.
+>
+> **Eval isolation:** memory must be disabled during eval runs to prevent contamination (not yet enforced in code). A separate "memory on" config measures memory on purpose. **Not yet enforced in code** — eval runner does not yet isolate memory DB.
+>
+> **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
+>
+> **Eval runner:** record model ID, quantisation and harness commit in every result file. Refuse to run if memory or response cache isolation is not active.
 
 ---
 
@@ -281,12 +293,6 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ## 6. Roadmap — Next Steps
 
-### P0 Complete (Security & Foundation)
-- Sandbox container isolation — Complete — High (security boundary)
-- API security lockdown — Complete — High (auth required)
-- Evaluation harness — Complete — High (measurable accuracy)
-- Documentation cleanup — Complete — Medium (accurate claims)
-
 ### Phase 1: Quality Wins (2–3 weeks) — NOT STARTED
 
 These are the highest-priority next items. None are implemented yet.
@@ -295,21 +301,6 @@ These are the highest-priority next items. None are implemented yet.
 - Self-consistency mode — Sample N times, majority vote — cheap baseline — 2-3 days — High (proven technique)
 - Gate ablation study — Use eval harness to test if all 5 gates help — 3-5 days — Medium (may simplify pipeline)
 - Local→cloud escalation router — Escalate to cloud when verification fails or consistency is low — 1 week — High (cost/quality balance)
-
-### Phase 1 Done (wired into engine)
-- Wire sandbox into Hermes — DONE (P1.9) — execute_python + reason tools live via context-engine plugin; real compression retained; loader-verified 19/19 — High (enables tool use)
-- BigBrain memory activation — DONE — direct SQLite backend, live DB migrated + verified; traces marked unverified, cap + eviction added — Medium (cross-session context)
-
-### Phase 2: Medium (2–4 weeks) — DONE but flagged for measurement
-- Multi-agent debate (3→5 agents) — DONE (P2.2) — 5 agents incl. adversarial critic; second round on low consensus OR critic flaws; critic_findings exposed — Medium-High — **untested vs self-consistency@N at equal compute**
-- Structured artifacts — Code blocks, tables, citations with confidence per section — 1–2 days — Medium
-- Constitutional filter — DONE (P2.3) — superbrain/constitution.py + reasoning.py integration; fail-closed refuse/sanitize/pass; 24 unit tests; wired into reason() — Medium
-- Speculative decoding — DONE (P2.1) — KV cache manager + draft-verify decoder; **single-model approximation on 8 GB VRAM — draft and verify run on the same model via HTTP API, so no KV-cache speedup; measure latency on/off before keeping** — Low-Medium
-
-### Phase 3: Longer (1–2 months) — DONE but flagged experimental
-- Computer use — DONE (P3.1) — superbrain/computer_use.py: browser automation (Playwright, lazy import), file system access with path-traversal guards, terminal control with blocked patterns + approval callback; 32 unit tests; all fail-closed — High — **EXPERIMENTAL: off by default. Blocklist-based terminal control can be bypassed on Windows (symlinks, junctions, UNC, 8.3 names). Enable only with allowlist + container + per-command human approval.**
-- Plugin registry — DONE (P3.2) — superbrain/plugin_registry.py: third-party reasoning engine plugin registry with discovery, install, load/unload, compatibility checks, sandbox levels, stats; 20 unit tests — Medium — **plugins load in-process; no real isolation until out-of-process (container/WASM) + signed manifests. Limit to trusted local plugins.**
-- Paid tier — DONE (P3.3) — superbrain/license_service.py: fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (Fernet — optional `cryptography` package), HTTP validation server on port 5543; 17 unit tests — Business — **MIT license + license DRM check can be removed; document honestly. superbrain + LM Studio/Ollama = FREE forever locally.**
 
 ---
 
@@ -346,11 +337,13 @@ Don't tag v1.0 until all of these hold:
 - [ ] Best pipeline config beats `native_thinking` on the fiber set by a margin outside the noise, or the pipeline is simplified to what does
 - [ ] Code dataset produces sensible (non-zero) baseline numbers
 - [ ] Verifiers decide memory saves (no self-score gate)
-- [ ] Sandbox fails closed; escape suite passes in CI
+- [ ] Sandbox fails closed; escape suite passes in CI (test: `tests/test_sandbox.py`)
 - [ ] Computer use and remote plugin install are off by default, documented as experimental
-- [ ] `/health` reports the active engine; Hermes routing test passes
+- [ ] Hermes routing test passes (log line or live loader harness showing `reasoning` engine active — not just `config.yaml`)
+- [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1`
+- [ ] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0)
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
 
 ---
 
-**One-line summary:** Stop adding features. Fix the eval (baselines, code bug, memory isolation, bigger sets), build verifiers + self-consistency + router, turn off computer use / plugin install / spec-decoding / 5-agent debate by default until measured and hardened, and sync the docs.
+**One-line summary:** Pin the model (evals were on qwen3.5-9b; LM Studio now runs qwen3.8-4b-distill) and re-run the full matrix with native-thinking and tokens/latency; prove Hermes routing with a log line, not config.yaml; make licence encryption fail closed; measure the constitution filter's false refusals on fiber and code; add test names to every ✅; then start Phase 1 verifiers.
