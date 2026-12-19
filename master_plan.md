@@ -4,7 +4,7 @@
 **Repository:** https://github.com/mhafizhan-creator/hermes-superbrain
 **License:** MIT
 **Language:** Python 3.14+ (stdlib core; optional deps: Playwright for browser automation, cryptography for license encryption, Docker/WSL2 for sandbox container isolation)
-**Status:** v0.9 — evaluation preliminary, P0 security foundation complete
+**Status:** v0.9 — evaluation preliminary, P0 security foundation mostly complete (sandbox container isolation done; sandbox escape suite not yet in CI)
 
 ---
 
@@ -175,7 +175,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - 5 default principles (harmful content, dangerous medical advice, PII, hate/harassment, self-harm)
 - Pure regex matching — no model calls, ~0 compute cost
 - Fail-closed: refuse (high severity), sanitize (medium), pass (clean)
-- Wired into `reason()` with no behavior change when unset
+- Wired into `reason()` — **off by default** (`constitution_filter=None` means no filtering). Not applied during any of the Dec 16–17 eval runs.
 - **EXPERIMENTAL:** regex rules are blunt; fiber-domain terms like "kill" (kill a process), "cut", "burn" (fusion splicer), "laser safety", "attack" (your own ATTACK gate), PII-like serial numbers/circuit IDs can trigger false refusals. **False-refusal rate not yet measured.** Run the fiber + code eval sets with the filter on and count refusals/sanitised answers; target ≈ 0.
 - Filter applies to the **final answer only**, not internal gate text (the ATTACK gate must not be flagged).
 - 24 unit tests
@@ -200,7 +200,7 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── auth.py                — JWT auth
 │   ├── license_service.py     — License key management (P3.3)
 │   ├── constitution.py        — Constitutional safety filter (P2.3)
-│   ├── kv_cache_manager.py    — Cross-gate KV cache (P2.1)
+│   ├── kv_cache_manager.py    — gate-prefix tracking metadata (P2.1)
 │   ├── speculative_decoding.py — Draft-verify decoder (P2.1)
 │   ├── computer_use.py        — Browser/file/terminal access (P3.1)
 │   ├── plugin_registry.py     — Third-party plugin registry (P3.2)
@@ -220,6 +220,7 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── test_speculative_decoding.py (23)
 │   ├── test_computer_use.py (32)
 │   ├── test_license_service.py (17)
+│   ├── test_sandbox.py       # Execution sandbox tests
 │   └── ...                   # 277 passed, 2 skipped total
 ├── evals/
 │   ├── results/              # Eval JSONL outputs (per-config, per-run)
@@ -252,13 +253,13 @@ C:/Users/User/hermes-superbrain-work/
 - pipeline@medium: 73.3% (33/45)
 - pipeline@high: 84.4% (38/45) — math 100%, injection 90%, code 80%, fiber 73.3%
 
-> **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math. Memory must be disabled during eval runs to prevent contamination (not yet enforced in code).
+> **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math.
+>
+> **Eval isolation:** memory must be disabled during eval runs to prevent contamination (not yet enforced in code). A separate "memory on" config measures memory on purpose. **Not yet enforced in code** — eval runner does not yet isolate memory DB. Response cache and speculative decoding should also be off during evals.
 >
 > **Missing baselines:** `baseline_native_thinking` (Qwen with its own thinking mode) and `self_consistency@N` at equal tokens are not yet in the numbers. These are required before claiming the pipeline beats a plain call.
 >
 > **Missing metrics:** per-dataset breakdowns exist only for pipeline@high. Tokens and latency per config are not yet recorded. Add these before drawing conclusions about cost/quality trade-offs.
->
-> **Eval isolation:** memory must be disabled during eval runs to prevent contamination (not yet enforced in code). A separate "memory on" config measures memory on purpose. **Not yet enforced in code** — eval runner does not yet isolate memory DB.
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
@@ -349,7 +350,7 @@ Don't tag v1.0 until all of these hold:
 - [ ] Sandbox fails closed; escape suite passes in CI (test: `tests/test_sandbox.py`)
 - [ ] Computer use and remote plugin install are off by default, documented as experimental
 - [ ] Hermes routing test passes (log line or live loader harness showing `reasoning` engine active — not just `config.yaml`)
-- [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1`
+- [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` (test: `tests/test_license_service.py`)
 - [ ] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0)
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
 - [ ] Eval runner refuses to start without memory + response-cache isolation
