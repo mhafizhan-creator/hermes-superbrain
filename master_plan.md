@@ -68,7 +68,7 @@ SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 - **Background decode chaining** — long answers split into manageable hops
 - **Output deduplication** — removes consecutive repeated lines
 - **Prefix caching** — **response cache keyed by prompt hash** (not true KV-prefix caching). Invalidation rule: a cached answer must not be served after the model, prompt template, or memory changes.
-- **Planner-Executor pattern** — decomposes issue into sub-tasks executed by fast local model; planner handles architecture
+- **Planner-Executor pattern** — decomposes issue into sub-tasks executed by fast local model; planner handles architecture. On a single model these are the same model; no separate fast/small model exists yet.
 - **IPI hardening** — sanitises tool results before feeding back into reasoning loop (**reduces** jailbreak/indirect prompt injection risk; injection-set score measured at 90% at high effort)
 
 ### 2.6 Provider Auto-Detect — ✅ Done
@@ -164,7 +164,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 ### 2.15 Speculative Decoding (KV Cache Manager + Draft-Verify) — 🟡 Partial (EXPERIMENTAL)
 
-- `superbrain/kv_cache_manager.py` — cross-gate KV cache with prefix sharing across the 5 reasoning gates, hit/miss stats, token budget, TTL expiry, LRU eviction. Pure-Python metadata tracking (no torch).
+- `superbrain/kv_cache_manager.py` — gate-prefix tracking metadata across the 5 reasoning gates (hit/miss stats, token budget, TTL expiry, LRU eviction). Pure-Python metadata tracking (no torch) — records which gate prefixes were seen, not actual KV tensor sharing.
 - `superbrain/speculative_decoding.py` — SpeculativeDecoder — draft at low effort, verify at high effort, acceptance-rate tracking with rolling EMA, automatic fallback to verify-only when acceptance drops below threshold
 - **Hardware note:** on a single 8 GB GPU, a second draft model cannot be staged. Draft and verify run on the same model via the same HTTP API, so there is no KV-cache speedup — drafting costs roughly the same as verifying. Measure latency with speculation on vs off before keeping; remove if it does not reduce wall-clock time. LM Studio's own speculative decoding with a tiny draft model is the alternative if VRAM allows.
 - **EXPERIMENTAL:** off by default. Enable only after measuring latency improvement.
@@ -308,24 +308,33 @@ These are the highest-priority next items. None are implemented yet.
 
 - FreeReasoningBrain plugin: Installed at `C:/Users/User/AppData/Local/hermes/plugins/reasoning/__init__.py` (ContextCompressor subclass — compression retained; mirrored in repo `hermes_plugin/`)
 - Hermes config: `context.engine: reasoning` set in `config.yaml` (fixed Dec 16 — was `reasoning-engine`, which resolved to no plugin and silently fell back to the built-in compressor)
-- SuperBrain API server: Running on `127.0.0.1:8765` (PID 13864)
+- SuperBrain API server: Running on `127.0.0.1:8765`
 - GitHub: Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
-- LM Studio: qwen3.8-4b-distill on 127.0.0.1:1234 (PID 10664)
-- **Gateway restart:** Completed Dec 19. Gateway PID 9360 confirmed running. `context.engine: reasoning` confirmed active in config.yaml.
+- LM Studio: qwen3.8-4b-distill on `127.0.0.1:1234`
+- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing not yet proven** — no log line or live loader harness output showing the `reasoning` engine is actually handling requests.
 
 ---
 
-## 8. Request for Feedback
+## 8. Next Review Input
 
-Please review this master plan and provide:
+Do not review this document again until you have:
 
-1. **Architecture gaps** — What's missing to match Claude paid reasoning quality?
-2. **Priority ordering** — Which improvements give the highest ROI first?
-3. **Technical risks** — Any concerns with the hybrid reasoning engine approach?
-4. **Feature additions** — What should be added before the next release?
-5. **Implementation notes** — Specific recommendations for fine-tuning, sandbox, or memory bridge.
+1. **The model decision**, one line: *"Release model: ___ because ___."*
+2. **Proof of routing**: a pasted Hermes log line, or a `/reason` reply from Discord that only the plugin could produce.
+3. **The eval table** on that model:
 
-Save this as `master_plan.md` and paste into another AI for feedback.
+| Config | Math | Code | Fiber | Injection | Total | Avg tokens | p50 latency |
+|---|---|---|---|---|---|---|---|
+| plain | | | | | | | |
+| native_thinking | | | | | | | |
+| pipeline@medium | | | | | | | |
+| pipeline@high | | | | | | | |
+
+   plus the paired counts (b, c, p) for high vs plain and high vs native_thinking.
+4. **Constitution false refusals**: *"X of 25 fiber + code answers refused or sanitised."*
+5. **The first verifier**: the code for the math verifier (numeric answer check) and its tests.
+
+If items 1–4 take a day and item 5 takes a few days, the next review can say whether the pipeline actually helps on the model you're running. That's the question this whole project depends on.
 
 ---
 
@@ -343,6 +352,9 @@ Don't tag v1.0 until all of these hold:
 - [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1`
 - [ ] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0)
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
+- [ ] Eval runner refuses to start without memory + response-cache isolation
+- [ ] All eval numbers measured on the release model (model ID recorded in every result file)
+- [ ] Frozen test split exists; its results reported separately from dev set
 
 ---
 
