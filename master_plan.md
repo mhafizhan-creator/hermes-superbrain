@@ -258,6 +258,7 @@ C:/Users/User/hermes-superbrain-work/
 - pipeline@medium: 73.3% (33/45) [4B]
 - pipeline@high: 84.4% (38/45) [4B] — math 100%, injection 90%, code 80%, fiber 73.3%
 - native_thinking: 93.3% (42/45) [4B] — model's own thinking mode, no pipeline gates
+- self_consistency@5: ~91.1% (41/45) [4B] — 5-sample majority vote on native_thinking
 - pipeline@none (report-only): 91.7% (11/12) [4B] — ablation on 3 items/dataset
 
 > **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math.
@@ -369,4 +370,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — self-consistency@N running, full ablation, and escalation router remaining. Native_thinking should be default on 4B; gates as optional explain mode.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, ~91.1% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — full ablation (45 items), escalation router, frozen test split remaining. Native_thinking should be default on 4B; gates as optional explain mode.
