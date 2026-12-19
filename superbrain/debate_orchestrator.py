@@ -20,11 +20,36 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from typing import Any
 
 from superbrain.reasoning import ReasoningEngine, ReasoningResult
 
 logger = logging.getLogger("superbrain.debate_orchestrator")
+
+# ---------------------------------------------------------------------------
+# Final answer extraction — shared across debate, self-consistency, verifiers
+# ---------------------------------------------------------------------------
+
+FINAL_RE = re.compile(r"^\s*FINAL:\s*(.+?)\s*$", re.MULTILINE)
+
+
+def extract_final(answer: str) -> str | None:
+    """Extract the final answer from a model response.
+
+    Looks for a line starting with ``FINAL:`` and returns its content.
+    Returns None if no such line exists — the caller should treat this
+    as a format failure (answer is wrong/incomplete).
+    """
+    matches = FINAL_RE.findall(answer or "")
+    return matches[-1].strip() if matches else None
+
+
+def normalise(answer: str | None) -> str:
+    """Normalise an answer for comparison: lowercase, strip, collapse whitespace."""
+    if answer is None:
+        return ""
+    return re.sub(r"[,\s]+", " ", answer.strip().lower())
 
 # Different perspectives each sub-agent takes.
 # Index -1 is reserved for the adversarial critic: it receives the provisional
@@ -258,18 +283,15 @@ class DebateOrchestrator:
     def _compute_consensus(valid: list[dict[str, Any]]) -> float:
         """Simple consensus: normalised answer comparison.
 
-        Normalises each answer (lowercase, strip whitespace, collapse
-        internal whitespace) and computes the fraction of pairwise
-        comparisons that match exactly. Not Jaccard on word sets — that
-        overstates similarity when answers share common words but differ
-        in substance.
+        Each agent's answer is passed through ``extract_final`` (which looks
+        for a ``FINAL:`` line). Answers without a FINAL line count as wrong.
+        Two answers match if their normalised text is identical.
         """
         if len(valid) < 2:
             return 1.0
 
         answers = [
-            " ".join((a["result"].answer or "").lower().split())
-            for a in valid
+            normalise(extract_final(a["result"].answer)) for a in valid
         ]
 
         similarities: list[float] = []

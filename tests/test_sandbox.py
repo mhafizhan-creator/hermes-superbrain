@@ -5,10 +5,12 @@ from __future__ import annotations
 
 from superbrain.tool_sandbox import SandboxedTool, SandboxError, _check_ast
 import ast
+import os
 
 
 class TestDunderAllowlist:
     def setup_method(self):
+        os.environ["SUPERBRAIN_UNSAFE_NO_CONTAINER"] = "1"
         self.sb = SandboxedTool(isolation="subprocess")
 
     def test_name_dunder_allowed(self):
@@ -41,6 +43,7 @@ class TestDunderAllowlist:
 
 class TestSandboxBasics:
     def setup_method(self):
+        os.environ["SUPERBRAIN_UNSAFE_NO_CONTAINER"] = "1"
         self.sb = SandboxedTool(isolation="subprocess")
 
     def test_print(self):

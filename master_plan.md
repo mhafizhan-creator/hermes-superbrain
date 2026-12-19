@@ -3,7 +3,7 @@
 **Project:** superbrain / FreeReasoningBrain
 **Repository:** https://github.com/mhafizhan-creator/hermes-superbrain
 **License:** MIT
-**Language:** Python 3.14+ (stdlib core; optional deps: Playwright for browser automation, Docker/WSL2 for sandbox container isolation)
+**Language:** Python 3.14+ (stdlib core; optional deps: Playwright for browser automation, cryptography for license encryption, Docker/WSL2 for sandbox container isolation)
 **Status:** v0.9 — evaluation preliminary, P0 security foundation complete
 
 ---
@@ -39,7 +39,7 @@ SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 
 | Effort | Gates | Refinement Passes | Ultra Mode | Best For |
 |--------|-------|-------------------|------------|----------|
-| none | report | 1 | No | Instant answer |
+| none | report | 1 | No | Instant answer (thinking off) |
 | low | scope → report | 2 | No | Quick check |
 | medium | scope → evidence → verify → report | 3 | No | Balanced |
 | high | scope → evidence → attack → verify → report | 4 | No | Deep analysis |
@@ -50,27 +50,26 @@ SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 
 ### 2.3 Adaptive Thinking Patterns — ✅ Done
 
-- **Always-on adaptive thinking** — depth scales per gate
+- **Always-on adaptive thinking** — depth scales per gate (except `none`, which skips to report)
 - **Thinking blocks** — each gate emits a thinking block before final answer
 - **Chained signatures** — `sha256(prev_gate \| gate \| output)` for cross-turn continuity
-- **Summarized CoT** — raw chain-of-thought never returned; summaries only
+- **Gate summaries** — raw chain-of-thought is summarised per gate; summaries are shown, not raw CoT
 
 ### 2.4 Multi-Pass Reasoning — ✅ Done
 
 - **Reasoning effort dial** — none/low/medium/high/xhigh/max
 - **Self-consistency scoring** — per-gate consistency score (0–1) based on structural completeness and internal coherence
 - **Iterative refinement passes** — each gate runs configurable refinement iterations; low scores trigger additional refinement. Each pass adds tokens and latency.
-- **Ultra Mode** — xhigh/max spawns parallel subagent reasoning passes
-- **Recurrent depth** — intermediate representations refined across multiple passes
+- **Ultra Mode** — xhigh/max spawns parallel subagent reasoning passes. On a single local GPU, requests queue; throughput depends on the backend.
 
 ### 2.5 Unified Token Management — ✅ Done
 
 - **Unified token pool** — shared across input + thinking + output; dynamic depth vs. input trade-off
 - **Background decode chaining** — long answers split into manageable hops
 - **Output deduplication** — removes consecutive repeated lines
-- **Prefix caching** — traces above threshold cached by hash for reuse. This is a **response cache keyed by prompt hash**, not true KV-prefix caching. Invalidation rule: a cached answer must not be served after the model, prompt template, or memory changes.
+- **Prefix caching** — **response cache keyed by prompt hash** (not true KV-prefix caching). Invalidation rule: a cached answer must not be served after the model, prompt template, or memory changes.
 - **Planner-Executor pattern** — decomposes issue into sub-tasks executed by fast local model; planner handles architecture
-- **IPI hardening** — sanitizes tool results before feeding back into reasoning loop (**reduces** jailbreak/indirect prompt injection risk; injection-set score 90% at high effort)
+- **IPI hardening** — sanitises tool results before feeding back into reasoning loop (**reduces** jailbreak/indirect prompt injection risk; injection-set score measured at 90% at high effort)
 
 ### 2.6 Provider Auto-Detect — ✅ Done
 
@@ -87,9 +86,10 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - **Cap + eviction:** max 500 entries; least-recently-accessed non-pinned entries evicted. Pinned entries are never evicted. Manual pin only.
 - Direct SQLite backend (`cache/bigbrain_paid/bigbrain_paid.db`) — works from any process
 - Schema-adaptive writes (handles pre-encryption v1 DBs; live DB migrated 2026-12-16)
-- Search: FTS5 full-text + char-3-gram lexical recall (this is **lexical fuzzy matching**, not embeddings)
+- Search: FTS5 full-text + char-3-gram lexical recall (**lexical fuzzy matching**, not embeddings)
 - Injects past traces into `prior` context — **injected once at SCOPE, top-k ≤ 3, labelled "past notes, may be outdated"**
-- Tool output is truncated before saving (answer capped at 2000 chars; full transcripts not stored)
+- **Only verified traces are injected.** Unverified entries (`verified: False`) are stored but never injected, preventing a self-grading feedback loop.
+- Tool output is **stripped** before saving (answer capped at 2000 chars; tool results are not stored)
 - Traces visible to the agent's own `bigbrain_paid_search` tool
 - Status: Integrated and verified against live DB (save/search/inject/cleanup)
 
@@ -99,7 +99,8 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 - `execute_python` tool — safe Python code execution
 - Container isolation (Docker/WSL2) with strict security (no network, read-only, resource limits)
-- **Fail closed:** if Docker/WSL2 is not running and container isolation is requested, the sandbox refuses to execute — never falls back to a plain local subprocess
+- **Fail closed:** if container isolation is requested and Docker/WSL2 is unavailable, the sandbox refuses to execute — never falls back to a plain local subprocess
+- Container isolation is the **default** (`isolation="container"`). To allow subprocess/ast_only fallback for development, set `SUPERBRAIN_UNSAFE_NO_CONTAINER=1` and a WARNING is logged on every execution
 - AST pre-validation as first filter (not security boundary)
 - Audit logging for all executions
 - Allowlisted stdlib modules only
@@ -113,7 +114,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
   1. Primary analysis / core solution
   2. Edge cases, failure modes, alternative approaches
   3. Verification, cross-checking, risk assessment
-- Cross-agent consensus scoring (**normalised final answer comparison**, not Jaccard — lowercases, strips whitespace, collapses internal whitespace, then exact match per pair)
+- Cross-agent consensus scoring (**normalised final answer comparison**, not Jaccard — lowercases, strips whitespace, collapses internal whitespace, then exact match per pair on `FINAL:`-extracted answers)
 - Auto second debate round if consensus < 0.6 or adversarial critic finds flaws
 - Synthesizes winner's answer + unique insights from dissenting agents
 - Endpoint: `POST /v1/debate`
@@ -128,7 +129,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
-| /health | GET | — | Health check. Reports active context engine name and version |
+| /health | GET | — | Health check. Reports superbrain service status and version |
 | /metrics | GET | — | Prometheus metrics |
 | /auth/token | POST | — | Get JWT token (localhost-bound; token issuance gated on local API key) |
 | /v1/reason | POST | Bearer | 5-gate reasoning |
@@ -138,6 +139,8 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 | /v1/chat/completions | POST | Bearer | OpenAI-compatible chat |
 | /v1/decompose | POST | Bearer | Issue decomposition |
 | /license/* | POST | Bearer | License bind/unlock/rotate |
+
+> `/health` reports **superbrain's** own status and version. It does **not** verify that Hermes is routing through the reasoning plugin. That Hermes-side check is tracked in the v1.0 release gate (§9).
 
 ### 2.12 Computer Use — 🟡 Partial (EXPERIMENTAL, off by default)
 
@@ -155,9 +158,25 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 ### 2.14 Paid Tier — ✅ Done (Business)
 
-- Fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (Fernet), HTTP validation server on port 5543
+- Fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (Fernet — requires optional `cryptography` package; falls back to plaintext if unavailable), HTTP validation server on port 5543
 - 17 unit tests
-- **MIT license + license DRM check can be removed; document honestly.** Pricing: superbrain + LM Studio/Ollama = FREE forever locally.
+- **MIT license + license DRM check can be removed; document honestly.** Pricing: superbrain + LM Studio/Ollama = **FREE forever locally**. Licensing applies to hosted/cloud deployment features only.
+
+### 2.15 Speculative Decoding (KV Cache Manager + Draft-Verify) — 🟡 Partial (EXPERIMENTAL)
+
+- `superbrain/kv_cache_manager.py` — cross-gate KV cache with prefix sharing across the 5 reasoning gates, hit/miss stats, token budget, TTL expiry, LRU eviction. Pure-Python metadata tracking (no torch).
+- `superbrain/speculative_decoding.py` — SpeculativeDecoder — draft at low effort, verify at high effort, acceptance-rate tracking with rolling EMA, automatic fallback to verify-only when acceptance drops below threshold
+- **Hardware note:** on a single 8 GB GPU, a second draft model cannot be staged. Draft and verify run on the same model via the same HTTP API, so there is no KV-cache speedup — drafting costs roughly the same as verifying. Measure latency with speculation on vs off before keeping; remove if it does not reduce wall-clock time. LM Studio's own speculative decoding with a tiny draft model is the alternative if VRAM allows.
+- **EXPERIMENTAL:** off by default. Enable only after measuring latency improvement.
+
+### 2.16 Constitutional Safety Filter — ✅ Done
+
+- `superbrain/constitution.py` — fail-checked before answers leave the engine
+- 5 default principles (harmful content, dangerous medical advice, PII, hate/harassment, self-harm)
+- Pure regex matching — no model calls, ~0 compute cost
+- Fail-closed: refuse (high severity), sanitize (medium), pass (clean)
+- Wired into `reason()` with no behavior change when unset
+- 24 unit tests
 
 ---
 
@@ -200,6 +219,9 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── test_computer_use.py (32)
 │   ├── test_license_service.py (17)
 │   └── ...                   # 277 passed, 2 skipped total
+├── evals/
+│   ├── results/              # Eval JSONL outputs (per-config, per-run)
+│   └── ...                   # Eval harness scripts
 ├── benchmark_freereasoningbrain.py  # 17-feature benchmark (5x iteration)
 ├── hermes_plugin/            # Repo mirror of live Hermes plugin
 ├── tests/hermes_plugin/loader_harness.py — Gateway loader verification (19 checks)
@@ -215,18 +237,20 @@ C:/Users/User/hermes-superbrain-work/
 |-------|--------|
 | pytest (full suite) | 277 passed, 2 skipped |
 | Benchmark (17 features × 5 iterations) | 85/85 passed, 0 failed |
-| Evaluation harness | 4 datasets, 45 items each, accuracy measured |
+| Evaluation harness | 4 datasets, 45 items total, accuracy measured |
 | Hermes loader harness | 19/19 passed |
 
-**Evaluation numbers (measured Dec 16–17, 45 items each):**
+**Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10):**
 - baseline_plain: 71.1% (32/45)
 - pipeline@low: 73.3% (33/45)
 - pipeline@medium: 73.3% (33/45)
 - pipeline@high: 84.4% (38/45) — math 100%, injection 90%, code 80%, fiber 73.3%
 
-> **Caveats:** Small sample (45 items). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. The code dataset (80% at high) was previously 0% due to a markdown-stripping bug; fix applied but **all configs need re-running on the same harness version** to confirm the 84.4% figure isn't partly driven by the bug fix. Memory must be disabled during eval runs to prevent contamination (not yet enforced in code).
-
-**Missing baselines:** `baseline_native_thinking` (Qwen with its own thinking mode) and `self_consistency@N` at equal tokens are not yet in the numbers. These are required before claiming the pipeline beats a plain call.
+> **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math. Memory must be disabled during eval runs to prevent contamination (not yet enforced in code).
+>
+> **Missing baselines:** `baseline_native_thinking` (Qwen with its own thinking mode) and `self_consistency@N` at equal tokens are not yet in the numbers. These are required before claiming the pipeline beats a plain call.
+>
+> **Missing metrics:** per-dataset breakdowns exist only for pipeline@high. Tokens and latency per config are not yet recorded. Add these before drawing conclusions about cost/quality trade-offs.
 
 ---
 
@@ -251,7 +275,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
   -d '{"issue": "Design a 12km fault-tolerant fiber network", "effort": "high", "planner_mode": true}'
 ```
 
-> On startup, Hermes logs at WARNING level if `context.engine` doesn't resolve to a loaded plugin. `/health` reports the active engine name and version. One integration test asserts Hermes routes through the reasoning plugin. **These Hermes-side behaviors are not yet implemented in the Hermes gateway code — they are requirements for the v1.0 release gate.**
+> On startup, Hermes logs at WARNING level if `context.engine` doesn't resolve to a loaded plugin. `/health` reports **superbrain's** own status and version (not Hermes routing). One integration test asserts Hermes routes through the reasoning plugin. **These Hermes-side behaviors are not yet implemented in the Hermes gateway code — they are requirements for the v1.0 release gate.**
 
 ---
 
@@ -285,7 +309,7 @@ These are the highest-priority next items. None are implemented yet.
 ### Phase 3: Longer (1–2 months) — DONE but flagged experimental
 - Computer use — DONE (P3.1) — superbrain/computer_use.py: browser automation (Playwright, lazy import), file system access with path-traversal guards, terminal control with blocked patterns + approval callback; 32 unit tests; all fail-closed — High — **EXPERIMENTAL: off by default. Blocklist-based terminal control can be bypassed on Windows (symlinks, junctions, UNC, 8.3 names). Enable only with allowlist + container + per-command human approval.**
 - Plugin registry — DONE (P3.2) — superbrain/plugin_registry.py: third-party reasoning engine plugin registry with discovery, install, load/unload, compatibility checks, sandbox levels, stats; 20 unit tests — Medium — **plugins load in-process; no real isolation until out-of-process (container/WASM) + signed manifests. Limit to trusted local plugins.**
-- Paid tier — DONE (P3.3) — superbrain/license_service.py: fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields, HTTP validation server; 17 unit tests — Business — **MIT license + license DRM check can be removed; document honestly**
+- Paid tier — DONE (P3.3) — superbrain/license_service.py: fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (Fernet — optional `cryptography` package), HTTP validation server on port 5543; 17 unit tests — Business — **MIT license + license DRM check can be removed; document honestly. superbrain + LM Studio/Ollama = FREE forever locally.**
 
 ---
 
@@ -293,10 +317,10 @@ These are the highest-priority next items. None are implemented yet.
 
 - FreeReasoningBrain plugin: Installed at `C:/Users/User/AppData/Local/hermes/plugins/reasoning/__init__.py` (ContextCompressor subclass — compression retained; mirrored in repo `hermes_plugin/`)
 - Hermes config: `context.engine: reasoning` set in `config.yaml` (fixed Dec 16 — was `reasoning-engine`, which resolved to no plugin and silently fell back to the built-in compressor)
-- SuperBrain API server: Running on `127.0.0.1:8765`
+- SuperBrain API server: Running on `127.0.0.1:8765` (PID 13864)
 - GitHub: Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
-- LM Studio: qwen3.5-9b on 127.0.0.1:1234
-- Pending: Gateway restart required to activate reasoning engine in Hermes
+- LM Studio: qwen3.8-4b-distill on 127.0.0.1:1234 (PID 10664)
+- **Gateway restart:** Completed Dec 19. Gateway PID 9360 confirmed running. `context.engine: reasoning` confirmed active in config.yaml.
 
 ---
 

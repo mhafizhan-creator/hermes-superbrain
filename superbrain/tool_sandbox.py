@@ -173,21 +173,36 @@ class SandboxedTool:
         self.isolation = isolation
         self.container_image = container_image
         self.audit = SandboxAuditLog(audit_log_path)
-        
+        self._unsafe_no_container = os.environ.get("SUPERBRAIN_UNSAFE_NO_CONTAINER", "0") == "1"
+        if self._unsafe_no_container:
+            logger.warning(
+                "SUPERBRAIN_UNSAFE_NO_CONTAINER=1 set — sandbox will run without "
+                "container isolation. This is UNSAFE and only for development."
+            )
+
         if scratch_dir:
             self.scratch_dir = os.path.abspath(scratch_dir)
             os.makedirs(self.scratch_dir, exist_ok=True)
         else:
             self.scratch_dir = tempfile.mkdtemp(prefix="superbrain_sandbox_")
-        
         # Check if Docker/WSL2 available for container isolation
         self._container_available = self._check_container_support()
+        if self.isolation == "container" and not self._container_available:
+            logger.warning(
+                "Container isolation requested but Docker/WSL2 not available. "
+                "execute_python will refuse to run without a container boundary. "
+                "Set SUPERBRAIN_UNSAFE_NO_CONTAINER=1 to allow subprocess fallback (unsafe)."
+            )
+        if self.isolation in ("subprocess", "ast_only") and not self._unsafe_no_container:
+            logger.warning(
+                f"Sandbox isolation='{self.isolation}' without container boundary. "
+                "This is UNSAFE. Set SUPERBRAIN_UNSAFE_NO_CONTAINER=1 to allow."
+            )
 
     def _check_container_support(self) -> bool:
-        """Check if container isolation is available."""
+        """Check if Docker/WSL2 is available for container isolation."""
         if self.isolation != "container":
             return False
-        
         # Check for Docker
         try:
             result = subprocess.run(
@@ -199,7 +214,6 @@ class SandboxedTool:
                 return True
         except (subprocess.TimeoutExpired, FileNotFoundError):
             pass
-        
         # Check for WSL2 (Windows)
         if os.name == "nt":
             try:
@@ -212,11 +226,6 @@ class SandboxedTool:
                     return True
             except (subprocess.TimeoutExpired, FileNotFoundError):
                 pass
-        
-        logger.warning(
-            "Container isolation requested but Docker/WSL2 not available. "
-            "Falling back to subprocess isolation (less secure)."
-        )
         return False
 
     # ------------------------------------------------------------------ tool definition
@@ -269,6 +278,13 @@ class SandboxedTool:
                 "", "Container isolation requested but Docker/WSL2 not available. "
                 "Refusing to execute without container boundary.",
                 1, False, [], "container_unavailable", (time.time() - start_time) * 1000,
+            )
+        elif self.isolation in ("subprocess", "ast_only") and not self._unsafe_no_container:
+            return SandboxResult(
+                "", f"Sandbox isolation='{self.isolation}' requires "
+                "SUPERBRAIN_UNSAFE_NO_CONTAINER=1 to bypass container boundary. "
+                "Refusing to execute without container isolation.",
+                1, False, [], "container_required", (time.time() - start_time) * 1000,
             )
         else:
             result = self._execute_subprocess(code)

@@ -116,12 +116,14 @@ class MemoryBridge:
         provider: str,
         model: str,
         rlvr_score: float | None = None,
+        verified: bool = False,
     ) -> str | None:
         """Save a completed reasoning trace to the BigBrain Paid store.
 
         Returns the entry key if saved, None if unavailable or below quality
         threshold. Only persists traces with RLVR score >= 0.80 (verified
         quality) — self-graded low-confidence traces are never memorized.
+        Only verified traces are injected into context (see inject_memory).
         """
         if not self.enabled:
             return None
@@ -149,7 +151,7 @@ class MemoryBridge:
             # No external verifiers exist yet; traces saved on self-score >= 0.80
             # are marked unverified. Once verifiers are implemented, flip to True
             # only on verifier pass.
-            "verified": False,
+            "verified": verified,
         }
 
         content = json.dumps(entry, ensure_ascii=False)
@@ -344,8 +346,13 @@ class MemoryBridge:
 
         Injected once at SCOPE (not before every gate). Traces are labelled
         "past notes, may be outdated" — they are suggestions, not ground truth.
+        Only verified traces are injected; unverified entries are excluded
+        until external verifiers exist.
         """
         traces = self.semantic_search(issue, limit=limit)
+        # Filter out unverified entries — no external verifiers exist yet,
+        # so self-graded traces must not be injected into the model's context.
+        traces = [t for t in traces if t.get("verified", False)]
         if not traces:
             return prior
 

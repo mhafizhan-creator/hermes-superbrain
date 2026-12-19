@@ -225,7 +225,7 @@ class TestSearch:
 
 class TestInjectMemory:
     def test_inject_prepends_block(self, bridge):
-        bridge.save_trace("OTDR non-linearity", "high", _result(answer="Raman scattering..."), "local", "m", rlvr_score=0.9)
+        bridge.save_trace("OTDR non-linearity", "high", _result(answer="Raman scattering..."), "local", "m", rlvr_score=0.9, verified=True)
         out = bridge.inject_memory("OTDR non-linearity explanation", "PRIOR CONTEXT")
         assert "Cross-Session Reasoning Memory" in out
         assert "OTDR" in out
@@ -237,3 +237,10 @@ class TestInjectMemory:
     def test_inject_no_match(self, bridge):
         bridge.save_trace("quantum chromodynamics", "low", _result(), "local", "m", rlvr_score=0.9)
         assert bridge.inject_memory("fiber splice loss") == ""
+
+    def test_inject_unverified_not_injected(self, bridge):
+        # Unverified traces (default) must NOT be injected
+        bridge.save_trace("OTDR non-linearity", "high", _result(answer="Raman scattering..."), "local", "m", rlvr_score=0.9, verified=False)
+        out = bridge.inject_memory("OTDR non-linearity explanation", "PRIOR CONTEXT")
+        assert out == "PRIOR CONTEXT"  # no memory block injected
+        assert "Cross-Session Reasoning Memory" not in out
