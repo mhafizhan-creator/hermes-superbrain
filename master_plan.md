@@ -35,18 +35,25 @@ SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 - **report** — Final answer grounded in verified analysis
 - For `xhigh`/`max`: `attack`→`verify` repeats twice for deeper self-correction
 
-### 2.2 Reasoning Effort Levels — ✅ Done
+### 2.2 Reasoning Effort Levels — 🟡 Partial
 
-| Effort | Gates | Refinement Passes | Ultra Mode | Best For |
-|--------|-------|-------------------|------------|----------|
-| none | report | 1 | No | Instant answer (thinking off) |
-| low | scope → report | 2 | No | Quick check |
-| medium | scope → evidence → verify → report | 3 | No | Balanced |
-| high | scope → evidence → attack → verify → report | 4 | No | Deep analysis |
-| xhigh | + attack → verify repeat | 6 | Yes | Complex |
-| max | + attack → verify repeat | 8 | Yes | Maximum depth |
+| Effort | Gates | Best For | Notes |
+|--------|-------|----------|-------|
+| none | report | Instant answer | **Best config on 4B** — 91.7% accuracy, ~2s/item |
+| low | scope → report | Quick check | 58.3% — scope gate actively hurts accuracy |
+| medium | scope → evidence → verify → report | Balanced | 91.7% — matches none, 5-12x slower |
+| high | scope → evidence → attack → verify → report | Deep analysis | 83.3% — attack gate hurts, 10-70x slower |
+| xhigh | + attack → verify repeat | Complex | Not tested on 4B |
+| max | + attack → verify repeat | Maximum depth | Not tested on 4B |
 
-> Note: `xhigh` and `max` differ only in pass count. `max` is kept only if ablation shows it helps.
+**Gate ablation findings (4B, 3 items/dataset):**
+- **Report-only (none) is best:** 91.7% accuracy at ~2s/item (~60 tokens)
+- **Scope gate hurts:** -33.4 pp accuracy, 3-4x slower
+- **Evidence+verify gates:** 0 pp lift, 5-12x slower
+- **Attack gate hurts:** -8.4 pp accuracy, 10-70x slower
+- **native_thinking (93.3%) beats everything** including report-only
+
+> On 4B, the model's native thinking mode outperforms the gated pipeline. Additional gates add latency without accuracy gain. The pipeline should be simplified to report-only, or native_thinking should be the default path. See `evals/REPORT_ABLATION.md` for full details.
 
 ### 2.3 Adaptive Thinking Patterns — ✅ Done
 
@@ -357,4 +364,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Native_thinking baseline measured at 93.3% on 4B (beats pipeline@high 84.4%). Math verifier + 29 unit tests built (tests/test_verifiers.py). Full suite: 252 passed, 2 skipped. Phase 1 complete — ready for self-consistency gate ablation.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Native_thinking baseline measured at 93.3% on 4B (beats pipeline@high 84.4%). Math verifier + 29 unit tests built. Gate ablation shows report-only (91.7%) beats all gated configs — scope gate -33pp, attack gate -8pp. Full suite: 252 passed, 2 skipped. Phase 1 complete — simplify pipeline to report-only or use native_thinking by default.
