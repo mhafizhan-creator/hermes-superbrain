@@ -397,20 +397,43 @@ def paired_compare(results_a: list[EvalResult], results_b: list[EvalResult]) -> 
 # Eval orchestration
 # ---------------------------------------------------------------------------
 
-def run_eval(config: str, datasets: list[str] | None = None) -> list[EvalResult]:
-    """Run eval for a specific config."""
+def run_eval(
+    config: str,
+    datasets: list[str] | None = None,
+    resume_from: str | None = None,
+) -> list[EvalResult]:
+    """Run eval for a specific config.
+
+    If resume_from is provided, reads that result file and skips
+    already-completed item_ids so a paused run can continue.
+    Results are saved incrementally per item so a paused run never
+    loses completed work.
+    """
     assert_eval_isolation()
 
     if datasets is None:
         datasets = ["math_gsm8k", "code_unit_tests", "domain_fiber", "injection"]
 
     engine = ReasoningEngine()
-    results = []
+    results: list[EvalResult] = []
+    completed_ids: set[str] = set()
+
+    # Resume support: load already-completed items
+    if resume_from:
+        _, prior = load_results(resume_from)
+        results = prior
+        completed_ids = {r.item_id for r in prior}
+        print(f"Resuming {config}: {len(completed_ids)} items already complete")
+
+    output_path: str | None = None
 
     for dataset_name in datasets:
         items = load_dataset(dataset_name)
 
         for item in items:
+            if item["id"] in completed_ids:
+                continue
+
             if config == "baseline_plain":
                 result = run_baseline_plain(engine, item, dataset_name)
             elif config == "native_thinking":
@@ -426,6 +449,16 @@ def run_eval(config: str, datasets: list[str] | None = None) -> list[EvalResult]
 
             results.append(result)
 
+            # Incremental save after each item — checkpoint against pauses/kills
+            models = get_lmstudio_models()
+            model_id = models["model_id"] if models else "unknown"
+            quantisation = get_quantisation()
+            harness_commit = get_harness_commit()
+            output_path = save_results(
+                results, config, model_id, quantisation, harness_commit,
+                append=(output_path is not None),
+            )
+
     return results
 
 
@@ -435,10 +468,12 @@ def save_results(
     model_id: str | None = None,
     quantisation: str | None = None,
     harness_commit: str | None = None,
+    append: bool = False,
 ) -> str:
     """Save results to JSONL file with metadata header.
 
     First line is a JSON object with metadata; subsequent lines are results.
+    Set append=True to add results to an existing file without rewriting.
     """
     results_dir = REPO_ROOT / "evals" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -459,8 +494,10 @@ def save_results(
         },
     }
 
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"__meta__": meta}) + "\n")
+    mode = "a" if append else "w"
+    with open(output_path, mode, encoding="utf-8") as f:
+        if not append:
+            f.write(json.dumps({"__meta__": meta}) + "\n")
         for result in results:
             f.write(json.dumps(asdict(result)) + "\n")
 
@@ -535,6 +572,7 @@ def main() -> None:
                         help="Paired McNemar comparison between two configs")
     parser.add_argument("--all", action="store_true", help="Run all configs")
     parser.add_argument("--datasets", type=str, nargs="+", help="Datasets to run (default: all)")
+    parser.add_argument("--resume-from", type=str, help="Resume from an existing result file (skip completed items)")
     parser.add_argument("--skip-isolation-check", action="store_true",
                         help=argparse.SUPPRESS)  # hidden, for testing only
 
@@ -566,7 +604,7 @@ def main() -> None:
             print(f"\n{'='*60}")
             print(f"Running config: {config}")
             print(f"{'='*60}")
-            results = run_eval(config, args.datasets)
+            results = run_eval(config, args.datasets, resume_from=args.resume_from)
             output_path = save_results(results, config, model_id, quantisation, harness_commit)
             print_summary(results, config)
             print(f"Saved to: {output_path}")
@@ -596,7 +634,7 @@ def main() -> None:
     elif args.compare:
         a_name, b_name = args.compare
         print(f"\nRunning {a_name}...")
-        results_a = run_eval(a_name, args.datasets)
+        results_a = run_eval(a_name, args.datasets, resume_from=args.resume_from)
         output_path_a = save_results(results_a, a_name, model_id, quantisation, harness_commit)
         print_summary(results_a, a_name)
         print(f"Saved to: {output_path_a}")
@@ -620,7 +658,7 @@ def main() -> None:
         print(f"\n{'='*60}")
         print(f"Running config: {config}")
         print(f"{'='*60}")
-        results = run_eval(config, args.datasets)
+        results = run_eval(config, args.datasets, resume_from=args.resume_from)
         output_path = save_results(results, config, model_id, quantisation, harness_commit)
         print_summary(results, config)
         print(f"Saved to: {output_path}")
