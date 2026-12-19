@@ -57,6 +57,9 @@ from superbrain.verifiers import (
 )
 
 # Shared verifier instances (external, objective — never self-graded)
+# Set unsafe sandbox env var BEFORE creating SandboxedTool instances:
+os.environ["SUPERBRAIN_UNSAFE_NO_CONTAINER"] = "1"
+
 _MATH_VERIFIER = MathVerifier(tolerance=0.01)
 _CODE_VERIFIER = CodeVerifier(sandbox=SandboxedTool(isolation="subprocess"), timeout=20)
 _DOMAIN_VERIFIER = DomainVerifier(tolerance=0.05)
