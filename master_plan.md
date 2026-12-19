@@ -22,11 +22,9 @@ It implements reasoning patterns inspired by publicly documented research from f
 
 Status key: **✅ Done** = implemented and tested · **🟡 Partial** = implemented but needs measurement/hardening · **⏳ Planned** = not yet implemented
 
-### 2.1 5-Gate Reasoning Pipeline — ✅ Done
+### 2.1 Reasoning Pipeline — 🟡 Partial
 
-```
-SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
-```
+The 5-gate pipeline (SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT) is implemented but **is not the default path**. Gate ablation on 4B showed that report-only (`none` effort) scores 91.7% vs 84.4% for pipeline@high, and native_thinking scores 93.3%. Gates add latency without accuracy gain on 4B.
 
 - **scope** — Restate problem; define constraints & success criteria
 - **evidence** — List facts; flag unverified assumptions; identify missing info
@@ -45,6 +43,7 @@ SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 | high | scope → evidence → attack → verify → report | Deep analysis | 83.3% — attack gate hurts, 10-70x slower |
 | xhigh | + attack → verify repeat | Complex | Not tested on 4B |
 | max | + attack → verify repeat | Maximum depth | Not tested on 4B |
+| native_thinking | model's own | **Default path** | **93.3% — beats all gated configs** at ~1/60th the latency |
 
 **Gate ablation findings (4B, 3 items/dataset — small sample, directional only):**
 - **Report-only (none) is best:** 91.7% accuracy at ~2s/item (~60 tokens)
@@ -53,7 +52,7 @@ SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 - **Attack gate hurts:** -8.4 pp accuracy, 10-70x slower
 - **native_thinking (93.3%) beats everything** including report-only
 
-> On 4B, the model's native thinking mode outperforms the gated pipeline. Additional gates add latency without accuracy gain. The pipeline should be simplified to report-only, or native_thinking should be the default path. See `evals/REPORT_ABLATION.md` for full details.
+> On 4B, the model's native thinking mode outperforms the gated pipeline. Additional gates add latency without accuracy gain. **native_thinking is the default path**; gated pipeline is retained as an optional "explain" mode for audit trails. See `evals/REPORT_ABLATION.md` for full details.
 
 ### 2.3 Adaptive Thinking Patterns — ✅ Done
 
@@ -88,19 +87,19 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 ### 2.7 Cross-Session Reasoning Memory (BigBrain Paid Bridge) — 🟡 Partial
 
-- Saves reasoning traces with self-consistency score ≥ 0.80 to BigBrain Paid memory. **Marked `verified: False`** until external verifiers exist (Phase 1 not started).
+- Saves reasoning traces only when an **external verifier passes** (`verified=True`) to BigBrain Paid memory. Self-graded traces (RLVR score ≥ 0.80 without verifier pass) are **not** saved.
 - Collection: `free_reasoning_traces`
 - **Cap + eviction:** max 500 entries; least-recently-accessed non-pinned entries evicted. Pinned entries are never evicted. Manual pin only.
 - Direct SQLite backend (`cache/bigbrain_paid/bigbrain_paid.db`) — works from any process
 - Schema-adaptive writes (handles pre-encryption v1 DBs; live DB migrated 2026-12-16)
 - Search: FTS5 full-text + char-3-gram lexical recall (**lexical fuzzy matching**, not embeddings)
-- Injects past traces into `prior` context — **injected once at SCOPE, top-k ≤ 3, labelled "past notes, may be outdated"**
+- Injects past traces into context — injected into system prompt / first user turn, top-k ≤ 3, labelled "past notes, may be outdated" (not at SCOPE gate — native path has no SCOPE gate)
 - **Only verified traces are injected.** Unverified entries (`verified: False`) are stored but never injected, preventing a self-grading feedback loop.
 - Tool output is **stripped** before saving (answer capped at 2000 chars; tool results are not stored)
 - Traces visible to the agent's own `bigbrain_paid_search` tool
-- Status: Integrated and verified against live DB (save/search/inject/cleanup). **Injection is inactive** — no verified traces exist yet (external verifiers not yet built), so nothing is ever injected. Mark `verified=True` only after verifiers pass a trace.
+- Status: Integrated and verified against live DB (save/search/inject/cleanup). **Injection is inactive** — no verified traces exist yet (external verifiers not yet built for all domains), so nothing is ever injected. Mark `verified=True` only after verifiers pass a trace.
 
-> **Eval safety:** Memory is disabled or pointed at a throwaway DB during eval runs to prevent contamination. A separate "memory on" config measures memory on purpose. **Not yet enforced in code** — eval runner does not yet isolate memory DB.
+> **Eval safety:** **Enforced in code** — `assert_eval_isolation()` checks `SUPERBRAIN_EVAL_ISOLATE_MEMORY=1`, `NEON_EVAL_MODE=1`, `SPECULATIVE_DECODING_OFF=1` and refuses to start (exit 2) if any is missing. Memory is disabled during eval runs to prevent contamination; response cache and speculative decoding are also off during evals.
 
 ### 2.8 Execution Sandbox (Tool-Use Loop) — 🟡 Partial
 
@@ -127,9 +126,10 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - Endpoint: `POST /v1/debate`
 - **5-agent + adversarial critic mode** available; **untested against self-consistency@N at equal compute** — treat as experimental until measured
 
-### 2.10 Structured Output Formatter — ✅ Done
+### 2.10 Structured Output Formatter — 🟡 Partial
 
-- Markdown with: Answer, Confidence badge (🟢 High / 🟡 Medium / 🟠 Low / 🔴 Very Low), Reasoning Trace (collapsible), Tool Calls, Engine metrics, Consistency scores per gate, IPI events, Planner-Executor results, Ultra Mode subagents
+- Markdown with: Answer, Confidence badge (🟢 High / 🟡 Medium / 🟠 Low / 🔴 Very Low), Reasoning Trace (collapsible), Tool Calls, Engine metrics, IPI events
+- Confidence badge based on **verifier result** (verifier pass = High, verifier fail = Low) or **self-consistency agreement** (unanimous = High, split = Medium, split 3–2 = Low), not gate scores — gates are no longer the default path
 - One-line summary for quick display
 
 ### 2.11 API Server (WSGI on port 8765) — ✅ Done
@@ -139,7 +139,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 | /health | GET | — | Health check. Reports superbrain service status and version |
 | /metrics | GET | — | Prometheus metrics |
 | /auth/token | POST | — | Get JWT token (localhost-bound; token issuance gated on local API key) |
-| /v1/reason | POST | Bearer | 5-gate reasoning |
+| /v1/reason | POST | Bearer | Reasoning via native_thinking (default) or gated pipeline (effort param) |
 | /v1/reason/backend | GET | — | Auto-detect local/cloud/offline |
 | /v1/debate | POST | Bearer | Multi-agent debate with consensus |
 | /v1/sandbox/execute | POST | Bearer | Safe Python code execution |
@@ -253,12 +253,12 @@ C:/Users/User/hermes-superbrain-work/
 **Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10).**
 **All numbers were measured on `qwen3.8-4b-distill` (4B) in LM Studio — release model pinned to 4B.**
 **Earlier drafts that said 9B were wrong: the 9B model had already been removed before the Dec 16–17 runs.**
-- baseline_plain: 71.1% (32/45) [4B]
+- baseline_plain: 71.1% (32/45) [4B] — math 100%, code 0%, fiber 73.3%, injection 90%
 - pipeline@low: 73.3% (33/45) [4B]
 - pipeline@medium: 73.3% (33/45) [4B]
 - pipeline@high: 84.4% (38/45) [4B] — math 100%, injection 90%, code 80%, fiber 73.3%
-- native_thinking: 93.3% (42/45) [4B] — model's own thinking mode, no pipeline gates
-- self_consistency@5: 88.9% (40/45) [4B] — 5-sample majority vote, slower (163s/item) and LESS accurate than native_thinking
+- native_thinking: 93.3% (42/45) [4B] — math 100%, code 90%, fiber 86.7%, injection 100% — model's own thinking mode, no pipeline gates
+- self_consistency@5: 88.9% (40/45) [4B] — math 100%, code 90%, fiber 80%, injection 90% — 5-sample majority vote, slower (163s/item) and LESS accurate than native_thinking
 - pipeline@none (report-only): 91.7% (11/12) [4B] — ablation on 3 items/dataset
 
 > **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math.
@@ -267,7 +267,7 @@ C:/Users/User/hermes-superbrain-work/
 >
 > **Missing metrics:** per-dataset breakdowns exist for pipeline@high and the ablation run. Tokens and latency per config are recorded in the ablation but not in the full matrix.
 >
-> **Test count note:** Full suite is 257 passed, 2 skipped. Previously reported as 277 — the drop occurred because `tests/test_verifiers.py` was rewritten (was 57 tests testing all verifier types, now 34 tests: 29 MathVerifier + 5 CodeVerifier), `test_constitutional_filter.py` went 24→16, `test_speculative_decoding.py` went 23→21, `test_memory_bridge.py` went 18→19. The current count (257) is accurate.
+> **Test count note:** Full suite is 257 passed, 2 skipped. Previously reported as 277 — the drop occurred because `tests/test_verifiers.py` was rewritten (was 57 tests testing MathVerifier + CodeVerifier + DomainVerifier + InjectionVerifier + SpeculativeDecoder helpers, now 34 tests: 29 MathVerifier + 5 CodeVerifier), reducing verifier tests from 57 to 34 (−23). All other test files are unchanged at commit 32edb79 → HEAD. The 277 number was an earlier miscount; 257 is accurate.
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
@@ -304,17 +304,26 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ## 6. Roadmap — Next Steps
 
-### Phase 1: Quality Wins (2–3 weeks) — 🟡 Partially Complete
+### Phase 1: Quality Wins — 🟡 Partially Complete
 
-Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 34 tests). Code verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 5 tests added). Escalation router exists (`superbrain/escalation.py`, `tests/test_escalation.py`). Self-consistency@N exists (`superbrain/reasoning.py`, `tests/test_self_consistency.py`, measured at 88.9% on 45 items — slower AND less accurate than native_thinking alone).
+Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 34 tests). Code verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 5 tests added). Escalation router integrated into ReasoningEngine (`superbrain/escalation.py`, `tests/test_escalation.py`). Self-consistency@N exists (`superbrain/reasoning.py`, `tests/test_self_consistency.py`, measured at 88.9% on 45 items — slower AND less accurate than native_thinking alone). native_thinking is the default path on 4B.
 
 Items remaining:
 
 - Gate ablation on full 45 items — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively — 1 week — Medium (confirm on full set)
-- Local→cloud escalation router — Integrated into ReasoningEngine (escalation_router param) with tests in tests/test_escalation.py — DONE — High (cost/quality balance)
-- Frozen test split — evals/datasets/*_dev.jsonl (31 items) and *_test.jsonl (14 items) created — DONE — Medium
+- Local→cloud escalation router eval — Router exists in code but needs eval row (accuracy, % escalated, cost) + fiber trigger — 2 days — High
+- Frozen test split — Created (31 dev / 14 test) but needs new fiber items written by domain expert — 1 week — Medium
 
----
+### Pruning Consideration
+
+With native_thinking as default, several features exist for the gated path but were never shown to add accuracy:
+
+| Feature | Status | Recommendation |
+|---------|--------|----------------|
+| Debate (5 agents + critic) | 🟡 Exists, untested vs native_thinking | Keep only if it beats native_thinking in one eval run |
+| Speculative decoding + KV cache | 🟡 Exists, off by default, no speedup on single GPU | Remove — never shown to help |
+| Ultra Mode / refinement passes | 🟡 Exists, unused on native path | Remove — dead code |
+| Planner-Executor | 🟡 Exists, same model on single GPU | Remove — no separate fast model exists |
 
 ## 7. Current Status Summary
 
@@ -323,7 +332,7 @@ Items remaining:
 - SuperBrain API server: Running on `127.0.0.1:8765`
 - GitHub: Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
 - LM Studio: qwen3.8-4b-distill on `127.0.0.1:1234` (release model pinned to 4B)
-- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing proven** — `hermes chat --query-file C:/Users/User/AppData/Local/hermes/cache/scratch/reasoning_test.txt --model local --reasoning high --yolo` returned full 5-gate response (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL) on Dec 19, run via `local` model (qwen3.8-4b-distill), 45s duration, 27 API calls, no "reasoning-engine not found" fallback. Output began with `## 🎯 SCOPE` and ended with `## 📋 FINAL` (the pipeline's last gate is REPORT; `FINAL:` is the answer extractor line, which is correct).
+- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing proven** — `hermes chat --query-file C:/Users/User/AppData/Local/hermes/cache/scratch/reasoning_test.txt --model local --reasoning high --yolo` returned full 5-gate response (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL) on Dec 19, run via `local` model (qwen3.8-4b-distill), 45s duration, 27 API calls, no "reasoning-engine not found" fallback. Output began with `## 🎯 SCOPE` and ended with `## 📋 FINAL` (the pipeline's last gate is REPORT; `FINAL:` is the answer extractor line, which is correct). **Note:** native_thinking default path does not produce gate headers; routing proof for native path needs engine marker in response.
 
 ---
 
@@ -331,22 +340,25 @@ Items remaining:
 
 Do not review this document again until you have:
 
-1. **The model decision**, one line: *"Release model: ___ because ___."*
-2. **Proof of routing**: a pasted Hermes log line, or a `/reason` reply from Discord that only the plugin could produce.
-3. **The eval table** on that model:
+1. **The model decision, recorded in code** — native_thinking is default on 4B; verify it's the default in `reasoning.py` `reason()` method (effort defaults to "none")
+2. **Engine/path marker in responses** — native_thinking path has no gate headers; add a response header / log line naming the engine and path (native_thinking vs pipeline@high) so routing can be proven without gate headers
+3. **The eval table** on 4B with per-dataset, tokens, latency:
 
 | Config | Math | Code | Fiber | Injection | Total | Avg tokens | p50 latency |
-|---|---|---|---|---|---|---|---|
-| plain | | | | | | | |
-| native_thinking | | | | | | | |
-| pipeline@medium | | | | | | | |
-| pipeline@high | | | | | | | |
+|--------|------|------|-------|-----------|-------|------------|-------------|
+| baseline_plain | 100% | 0% | 73.3% | 90% | 71.1% | — | — |
+| native_thinking | 100% | 90% | 86.7% | 100% | 93.3% | ~129 | ~2.6s |
+| pipeline@medium | — | — | — | — | 73.3% | — | — |
+| pipeline@high | 100% | 80% | 73.3% | 90% | 84.4% | — | ~95s |
+| self_consistency@5 | 100% | 90% | 80% | 90% | 88.9% | ~4872 | ~163s |
 
-   plus the paired counts (b, c, p) for high vs plain and high vs native_thinking.
+plus the paired counts (b, c, p) for native_thinking vs baseline_plain and native_thinking vs pipeline@high.
 4. **Constitution false refusals**: *"0 of 16 fiber + code answers refused or sanitised."* — Only 16 of 25 fiber+code answers were available (6 of 15 fiber items + 10 code items in the eval checkpoint; 9 fiber items not yet evaluated). All 16 passed.
-5. **The first verifier**: the code for the math verifier (numeric answer check) and its tests.
+5. **Router eval row** — Router integrated into ReasoningEngine but unmeasured; needs eval row (accuracy, % escalated, cost) + fiber trigger. Current trigger: verifier failure.
+6. **Full ablation (45 items)** — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively. Confirm on full set.
+7. **First fiber calculator tool** — e.g., link budget calculator; fiber domain accuracy reported separately
 
-If items 1–4 take a day and item 5 takes a few days, the next review can say whether the pipeline actually helps on the model you're running. That's the question this whole project depends on.
+If items 1–4 take a day and items 5–7 take a few days, the next review can say whether the pipeline helps on the model you're running. That's the question this whole project depends on.
 
 ---
 
@@ -366,8 +378,8 @@ Don't tag v1.0 until all of these hold:
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
 - [x] Eval runner refuses to start without memory + response-cache isolation — `assert_eval_isolation()` in `evals/run_eval.py` checks all three env vars and exits with code 2 if missing
 - [x] All eval numbers measured on the release model (model ID recorded in every result file) — Dec 16–17 runs used qwen3.8-4b-distill (4B); earlier drafts that said 9B were wrong
-- [x] Frozen test split exists; its results reported separately from dev set — evals/datasets/*_dev.jsonl (31 items) and *_test.jsonl (14 items) created
+- [ ] Frozen test split exists; evals/datasets/*_dev.jsonl (31 items) and *_test.jsonl (14 items) created — BUT items reused from tuning set; new fiber items needed by domain expert before results can be reported separately
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Phase 1 partially complete — full ablation (45 items) remaining. Native_thinking is DEFAULT on 4B (93.3%, beats everything at 1/60th the latency); gates as optional explain mode only.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Phase 1 partially complete — full ablation (45 items) remaining. **native_thinking is DEFAULT on 4B (93.3%, beats everything at 1/60th the latency); gates as optional explain mode only.** native_thinking default not yet hardcoded in reasoning.py — TODO: set default effort to "none" and add engine/path marker in responses.
