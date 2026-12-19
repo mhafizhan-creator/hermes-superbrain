@@ -256,19 +256,26 @@ class DebateOrchestrator:
 
     @staticmethod
     def _compute_consensus(valid: list[dict[str, Any]]) -> float:
-        """Simple consensus: average Jaccard similarity of answer word sets."""
+        """Simple consensus: normalised answer comparison.
+
+        Normalises each answer (lowercase, strip whitespace, collapse
+        internal whitespace) and computes the fraction of pairwise
+        comparisons that match exactly. Not Jaccard on word sets — that
+        overstates similarity when answers share common words but differ
+        in substance.
+        """
         if len(valid) < 2:
             return 1.0
 
-        answers = [a["result"].answer.lower().split() for a in valid]
-        sets = [set(a) for a in answers]
+        answers = [
+            " ".join((a["result"].answer or "").lower().split())
+            for a in valid
+        ]
 
         similarities: list[float] = []
-        for i in range(len(sets)):
-            for j in range(i + 1, len(sets)):
-                inter = len(sets[i] & sets[j])
-                union = len(sets[i] | sets[j])
-                similarities.append(inter / union if union else 0.0)
+        for i in range(len(answers)):
+            for j in range(i + 1, len(answers)):
+                similarities.append(1.0 if answers[i] == answers[j] else 0.0)
 
         return sum(similarities) / len(similarities) if similarities else 1.0
 

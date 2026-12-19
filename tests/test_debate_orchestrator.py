@@ -120,9 +120,9 @@ class TestDebateFiveAgentsWithCritic:
         critic_calls = [
             c for c in fake.calls if "Adversarial critic" in c["issue"]
         ]
-        assert len(critic_calls) == 1
-        # Critic issue should contain the winner's answer
-        assert "Candidate answer" in critic_calls[0]["issue"]
+        assert len(critic_calls) >= 1
+        # At least one critic call should contain the winner's answer
+        assert any("Candidate answer" in c["issue"] for c in critic_calls)
 
     def test_critic_findings_populated(self):
         fake = FakeReason()

@@ -53,6 +53,8 @@ _DEFAULT_DB = os.path.join(
 _MAX_ANSWER_CHARS = 2000
 # Cap semantic-search candidate window
 _SEMANTIC_SCAN_LIMIT = 500
+# Max entries per collection before eviction (cap + LRU eviction)
+_MAX_ENTRIES = 500
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]{3,}")
 
@@ -185,6 +187,9 @@ class MemoryBridge:
                 f"INSERT OR REPLACE INTO entries ({names}) VALUES ({placeholders})",
                 tuple(data.values()),
             )
+            # Cap + eviction: evict non-pinned, least-recently-accessed entries
+            # when over _MAX_ENTRIES. Pinned entries are never evicted.
+            self._evict_if_over_cap(conn)
             conn.commit()
             logger.debug("Saved reasoning trace to BigBrain Paid: %s", key)
             return key
@@ -210,6 +215,26 @@ class MemoryBridge:
             except (json.JSONDecodeError, TypeError, KeyError):
                 continue
         return traces
+
+    def _evict_if_over_cap(self, conn: sqlite3.Connection) -> None:
+        """Evict non-pinned, least-recently-accessed entries when over cap."""
+        count = conn.execute(
+            "SELECT COUNT(*) FROM entries WHERE collection = ? AND pinned = 0",
+            (COLLECTION,),
+        ).fetchone()[0]
+        if count <= _MAX_ENTRIES:
+            return
+        # Evict oldest non-pinned entries first
+        over = count - _MAX_ENTRIES
+        rows = conn.execute(
+            """SELECT id FROM entries
+               WHERE collection = ? AND pinned = 0
+               ORDER BY last_accessed ASC, created_at ASC
+               LIMIT ?""",
+            (COLLECTION, over),
+        ).fetchall()
+        for r in rows:
+            conn.execute("DELETE FROM entries WHERE id = ?", (r[0],))
 
     def search_traces(self, issue: str, limit: int = 5) -> list[dict[str, Any]]:
         """Full-text search of past reasoning traces (FTS5, LIKE fallback)."""
@@ -317,20 +342,21 @@ class MemoryBridge:
     def inject_memory(self, issue: str, prior: str = "", limit: int = 3) -> str:
         """Prepend relevant past reasoning traces to the prior context.
 
-        This gives the model cross-session memory: it sees what similar
-        problems looked like and how they were solved before.
+        Injected once at SCOPE (not before every gate). Traces are labelled
+        "past notes, may be outdated" — they are suggestions, not ground truth.
         """
         traces = self.semantic_search(issue, limit=limit)
         if not traces:
             return prior
 
-        memory_block = "\n=== Cross-Session Reasoning Memory (similar past traces) ===\n"
+        memory_block = "\n=== Cross-Session Reasoning Memory (past notes, may be outdated) ===\n"
         for i, t in enumerate(traces, 1):
             memory_block += (
                 f"\n[Trace {i}] Issue: {t.get('issue', '')[:120]}...\n"
                 f"  Effort: {t.get('effort', '?')} | Provider: {t.get('provider', '?')}\n"
                 f"  Gates: {', '.join(t.get('gates', []))}\n"
                 f"  RLVR scores: {t.get('rlvr_scores', {})}\n"
+                f"  Verified: {t.get('verified', False)}\n"
                 f"  Answer summary: {t.get('answer', '')[:400]}...\n"
             )
         memory_block += "\n=== End Memory ===\n"

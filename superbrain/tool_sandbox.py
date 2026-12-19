@@ -262,8 +262,14 @@ class SandboxedTool:
         # Dispatch to isolation level
         if self.isolation == "container" and self._container_available:
             result = self._execute_container(code)
-        elif self.isolation in ("subprocess", "container"):
-            result = self._execute_subprocess(code)
+        elif self.isolation == "container" and not self._container_available:
+            # Fail closed: container requested but Docker/WSL2 unavailable.
+            # Refuse to execute rather than fall back to subprocess.
+            return SandboxResult(
+                "", "Container isolation requested but Docker/WSL2 not available. "
+                "Refusing to execute without container boundary.",
+                1, False, [], "container_unavailable", (time.time() - start_time) * 1000,
+            )
         else:
             result = self._execute_subprocess(code)
         
