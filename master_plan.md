@@ -357,4 +357,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Native-thinking baseline still missing. Then start Phase 1 verifiers.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Native_thinking baseline measured at 93.3% on 4B (beats pipeline@high 84.4%). Math verifier + 29 unit tests built. Then start Phase 1 verifiers (external code/schema verifiers for memory gating).
