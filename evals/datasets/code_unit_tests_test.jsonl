@@ -1,0 +1,3 @@
+{"id": "code_003", "question": "Write a Python function `max_val(lst)` that returns the maximum value in a list.", "test_code": "assert max_val([1, 5, 3]) == 5\nassert max_val([-1, -5, -3]) == -1\nassert max_val([0]) == 0", "category": "function"}
+{"id": "code_006", "question": "Write a Python function `factorial(n)` that returns n! (factorial of n).", "test_code": "assert factorial(0) == 1\nassert factorial(1) == 1\nassert factorial(5) == 120", "category": "function"}
+{"id": "code_009", "question": "Write a Python function `sum_list(lst)` that returns the sum of all numbers in a list.", "test_code": "assert sum_list([1, 2, 3]) == 6\nassert sum_list([]) == 0\nassert sum_list([-1, 1]) == 0", "category": "function"}

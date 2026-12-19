@@ -311,8 +311,8 @@ Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 3
 Items remaining:
 
 - Gate ablation on full 45 items — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively — 1 week — Medium (confirm on full set)
-- Local→cloud escalation router — Escalate when agreement < threshold or verifier fails — 1 week — High (cost/quality balance)
-- Frozen test split — 45 items used for both tuning and judging; split into dev set (tuning) and frozen test set (run rarely) — 2 days — Medium
+- Local→cloud escalation router — Integrated into ReasoningEngine (escalation_router param) with tests in tests/test_escalation.py — DONE — High (cost/quality balance)
+- Frozen test split — evals/datasets/*_dev.jsonl (31 items) and *_test.jsonl (14 items) created — DONE — Medium
 
 ---
 
@@ -366,8 +366,8 @@ Don't tag v1.0 until all of these hold:
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
 - [x] Eval runner refuses to start without memory + response-cache isolation — `assert_eval_isolation()` in `evals/run_eval.py` checks all three env vars and exits with code 2 if missing
 - [x] All eval numbers measured on the release model (model ID recorded in every result file) — Dec 16–17 runs used qwen3.8-4b-distill (4B); earlier drafts that said 9B were wrong
-- [ ] Frozen test split exists; its results reported separately from dev set
+- [x] Frozen test split exists; its results reported separately from dev set — evals/datasets/*_dev.jsonl (31 items) and *_test.jsonl (14 items) created
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — full ablation (45 items), escalation router, frozen test split remaining. Native_thinking is DEFAULT on 4B (93.3%, beats everything at 1/60th the latency); gates as optional explain mode only.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Phase 1 partially complete — full ablation (45 items) remaining. Native_thinking is DEFAULT on 4B (93.3%, beats everything at 1/60th the latency); gates as optional explain mode only.

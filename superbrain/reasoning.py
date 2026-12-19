@@ -86,10 +86,14 @@ import urllib.request
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
+from typing import TYPE_CHECKING
 from superbrain.memory_bridge import MemoryBridge
 from superbrain.tool_sandbox import SandboxedTool
 from superbrain.constitution import ConstitutionalFilter
 from superbrain.verifiers import get_verifier, VerifierResult
+
+if TYPE_CHECKING:
+    from superbrain.escalation import EscalationRouter
 
 logger = logging.getLogger("superbrain.reasoning")
 
@@ -356,6 +360,10 @@ class ReasoningResult:
     planner_mode: bool = False
     executor_results: list = field(default_factory=list)
     constitution_violations: list = field(default_factory=list)
+    # Escalation router fields
+    escalated: bool = False
+    escalation_reason: str = ""
+    escalation_decision_details: str = ""
 
 
 @dataclass
@@ -389,12 +397,14 @@ class ReasoningEngine:
         local_url: str | None = None,
         model: str | None = None,
         cloud_provider: str = DEFAULT_CLOUD_PROVIDER,
+        escalation_router: EscalationRouter | None = None,
     ) -> None:
         self.local_url = (local_url or os.getenv("HERMES_SUPERBRAIN_LOCAL_URL") or DEFAULT_LOCAL_URL).rstrip("/")
         self.model = model or os.getenv("HERMES_SUPERBRAIN_MODEL") or DEFAULT_MODEL
         self.cloud_provider = cloud_provider
         self.memory = MemoryBridge()
         self.sandbox = SandboxedTool()
+        self.escalation_router = escalation_router
         self._offline_only = False
 
     # ------------------------------------------------------------------ backend detection
@@ -938,6 +948,70 @@ class ReasoningEngine:
                         verified = True
                 except Exception:
                     logger.debug("Verifier %s failed: %s", vname, exc)
+
+        # --- Escalation router (P1.8): local→cloud escalation for hard tasks ---
+        # After the local self-consistency pass, check whether the policy says
+        # to escalate to a cloud model. If so, make a single cloud call and
+        # return the cloud answer with full escalation metadata.
+        if self.escalation_router is not None and answer:
+            from superbrain.escalation import EscalationRouter
+
+            if not isinstance(self.escalation_router, EscalationRouter):
+                logger.debug(
+                    "escalation_router is not an EscalationRouter instance; skipping"
+                )
+            else:
+                decision = self.escalation_router.should_escalate(
+                issue=issue,
+                consistency=rlvr_scores.get("report", 0.0) if rlvr_scores else 0.0,
+                answer=answer,
+                verifier=None,
+                task={"issue": issue},
+                est_tokens=total_tokens,
+            )
+            if decision.escalated:
+                # Cloud pass: single reason() call through cloud provider
+                cloud = self.reason(
+                    issue,
+                    effort=effort_key,
+                    provider="cloud",
+                    model=self.cloud_provider or "cloud",
+                )
+                return ReasoningResult(
+                    issue=issue,
+                    effort=effort_key,
+                    thinking=[],
+                    answer=cloud.answer,
+                    reasoning_tokens=cloud.reasoning_tokens,
+                    gates=cloud.gates,
+                    model=cloud.model or self.cloud_provider or "cloud",
+                    provider="cloud",
+                    signature="",
+                    tool_calls=[],
+                    tool_results={},
+                    latent_passes_total=cloud.latent_passes_total,
+                    rlvr_scores=cloud.rlvr_scores,
+                    ultra_mode=cloud.ultra_mode,
+                    subagent_results=cloud.subagent_results,
+                    token_budget={
+                        "total": token_budget.total,
+                        "used": token_budget.used,
+                        "remaining": token_budget.remaining,
+                        "input_tokens": token_budget.used_input,
+                        "thinking_tokens": token_budget.used_thinking,
+                        "output_tokens": token_budget.used_output,
+                    },
+                    prefix_cache_hits=cache_hits,
+                    ipi_events=ipi_events,
+                    lean_savings=lean_savings,
+                    decode_hops=decode_hops,
+                    planner_mode=planner_mode,
+                    executor_results=cloud.executor_results,
+                    constitution_violations=cloud.constitution_violations,
+                    escalated=True,
+                    escalation_reason=decision.reason,
+                    escalation_decision_details=decision.details,
+                )
 
         # --- Save trace to cross-session memory (BigBrain Paid) ---
         # Persist verified reasoning traces so future sessions can recall them.

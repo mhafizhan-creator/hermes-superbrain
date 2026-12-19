@@ -1,0 +1,7 @@
+{"id": "math_001", "question": "A store has 15 apples. If they sell 7 apples in the morning and 3 apples in the afternoon, how many apples are left?", "answer": 5, "category": "subtraction"}
+{"id": "math_002", "question": "Tom has 24 candies. He gives 6 candies to each of his 3 friends. How many candies does Tom have left?", "answer": 6, "category": "division"}
+{"id": "math_004", "question": "Sarah read 45 pages on Monday, 38 pages on Tuesday, and 52 pages on Wednesday. How many pages did she read in total?", "answer": 135, "category": "addition"}
+{"id": "math_005", "question": "A farmer has 8 rows of trees. Each row has 12 trees. How many trees does the farmer have in total?", "answer": 96, "category": "multiplication"}
+{"id": "math_007", "question": "A rectangle has a length of 15 cm and a width of 8 cm. What is its area?", "answer": 120, "category": "multiplication"}
+{"id": "math_008", "question": "There are 144 cookies to be shared equally among 12 children. How many cookies does each child get?", "answer": 12, "category": "division"}
+{"id": "math_010", "question": "Emily has 7 boxes with 18 marbles in each box. She gives away 25 marbles. How many marbles does she have left?", "answer": 101, "category": "mixed_operations"}
