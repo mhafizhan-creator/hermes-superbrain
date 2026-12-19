@@ -7,14 +7,17 @@ suite is fast and runs on any machine.
 """
 from __future__ import annotations
 
+import os
 import pytest
 
 from superbrain.verifiers import (
+    CodeVerifier,
     MathVerifier,
     VerifierResult,
     extract_numbers,
     get_verifier,
 )
+from superbrain.tool_sandbox import SandboxedTool
 
 
 # ---------------------------------------------------------------------------
@@ -197,3 +200,46 @@ class TestMathVerifierEvalScenarios:
         v = MathVerifier()
         r = v.check({"expected": 1234}, "Population: 1,234 people.")
         assert r.passed is True
+
+
+# ---------------------------------------------------------------------------
+# CodeVerifier (external code execution in sandbox)
+# ---------------------------------------------------------------------------
+
+class TestCodeVerifier:
+    def setup_method(self):
+        os.environ["SUPERBRAIN_UNSAFE_NO_CONTAINER"] = "1"
+
+    def test_correct_code_passes(self):
+        v = CodeVerifier(sandbox=SandboxedTool(isolation="subprocess"), timeout=20)
+        answer = "```python\ndef add(a: int, b: int) -> int:\n    return a + b\n```"
+        task = {"test_code": "assert add(2, 3) == 5\nassert add(-1, 1) == 0"}
+        r = v.check(task, answer)
+        assert r.passed is True, f"Expected pass, got: {r.details}"
+
+    def test_incorrect_code_fails(self):
+        v = CodeVerifier(sandbox=SandboxedTool(isolation="subprocess"), timeout=20)
+        answer = "```python\ndef add(a: int, b: int) -> int:\n    return a - b\n```"
+        task = {"test_code": "assert add(2, 3) == 5"}
+        r = v.check(task, answer)
+        assert r.passed is False
+
+    def test_no_code_block_fails(self):
+        v = CodeVerifier(sandbox=SandboxedTool(isolation="subprocess"), timeout=20)
+        answer = "I don't know how to write this."
+        task = {"test_code": "assert add(2, 3) == 5"}
+        r = v.check(task, answer)
+        assert r.passed is False
+
+    def test_no_test_code_fails(self):
+        v = CodeVerifier(sandbox=SandboxedTool(isolation="subprocess"), timeout=20)
+        answer = "```python\ndef add(a: int, b: int) -> int:\n    return a + b\n```"
+        task = {}
+        r = v.check(task, answer)
+        assert r.passed is False
+        assert "no test_code" in r.details
+
+    def test_get_verifier_factory(self):
+        v = get_verifier("code")
+        assert isinstance(v, CodeVerifier)
+        assert v.name == "code"
