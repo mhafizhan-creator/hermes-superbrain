@@ -245,9 +245,9 @@ C:/Users/User/hermes-superbrain-work/
 
 **Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10).**
 **All numbers were measured on `qwen3.5-9b` (9B model) in LM Studio. LM Studio now runs**
-**`qwen3.8-4b-distill` (4B). The 4B model can behave very differently — weaker at multi-step**
-**reasoning and long multi-gate prompts, and sometimes ignores format instructions like the**
-**`FINAL:` line. The pipeline's +13-point gain on 9B may shrink, vanish or reverse on 4B.**
+**`qwen3.8-4b-distill` (4B). Release model is pinned to 4B.** The pipeline's +13-point gain**
+**on 9B may shrink, vanish or reverse on 4B — the matrix must be re-run on 4B before trusting**
+**these numbers on the release model.**
 - baseline_plain: 71.1% (32/45)
 - pipeline@low: 73.3% (33/45)
 - pipeline@medium: 73.3% (33/45)
@@ -311,7 +311,7 @@ These are the highest-priority next items. None are implemented yet.
 - Hermes config: `context.engine: reasoning` set in `config.yaml` (fixed Dec 16 — was `reasoning-engine`, which resolved to no plugin and silently fell back to the built-in compressor)
 - SuperBrain API server: Running on `127.0.0.1:8765`
 - GitHub: Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
-- LM Studio: qwen3.8-4b-distill on `127.0.0.1:1234`
+- LM Studio: qwen3.8-4b-distill on `127.0.0.1:1234` (release model pinned to 4B)
 - **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing not yet proven** — no log line or live loader harness output showing the `reasoning` engine is actually handling requests.
 
 ---
@@ -359,4 +359,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Pin the model (evals were on qwen3.5-9b; LM Studio now runs qwen3.8-4b-distill) and re-run the full matrix with native-thinking and tokens/latency; prove Hermes routing with a log line, not config.yaml; make licence encryption fail closed; measure the constitution filter's false refusals on fiber and code; add test names to every ✅; then start Phase 1 verifiers.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B). Re-run the full eval matrix with native-thinking and tokens/latency; prove Hermes routing with a log line, not config.yaml; measure the constitution filter's false refusals on fiber and code; add test names to every ✅; then start Phase 1 verifiers.
