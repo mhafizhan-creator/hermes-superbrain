@@ -233,7 +233,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 |------|-------------|--------|--------|
 | Computer use | ✅ DONE (P3.1) — `superbrain/computer_use.py`: browser automation (Playwright, lazy import), file system access with path-traversal guards, terminal control with blocked patterns + approval callback; 32 unit tests; all fail-closed | 2–3 weeks | High |
 | Plugin registry | ✅ DONE (P3.2) — `superbrain/plugin_registry.py`: third-party reasoning engine plugin registry with discovery, install, load/unload, compatibility checks, sandbox levels, stats; 20 unit tests | 2 weeks | Medium |
-| Paid tier | License keys, fingerprint binding, metered usage | 2–3 weeks | Business |
+| Paid tier | ✅ DONE (P3.3) — `superbrain/license_service.py`: fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields, HTTP validation server; 17 unit tests | 2–3 weeks | Business |
 
 ---
 
