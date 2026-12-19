@@ -326,7 +326,7 @@ class TestBrowserAutomation:
 
 class TestComputerUseFacade:
     def test_all_enabled(self):
-        cu = ComputerUse()
+        cu = ComputerUse(file_enabled=True, terminal_enabled=True, browser_enabled=True)
         assert cu.file_system is not None
         assert cu.terminal is not None
         assert cu.browser is not None

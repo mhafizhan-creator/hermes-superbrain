@@ -619,9 +619,9 @@ class ComputerUse:
     def __init__(
         self,
         allowed_roots: list[str] | None = None,
-        file_enabled: bool = True,
-        terminal_enabled: bool = True,
-        browser_enabled: bool = True,
+        file_enabled: bool = False,
+        terminal_enabled: bool = False,
+        browser_enabled: bool = False,
         terminal_timeout: int = DEFAULT_TERMINAL_TIMEOUT,
         approval_callback: Any = None,
     ) -> None:

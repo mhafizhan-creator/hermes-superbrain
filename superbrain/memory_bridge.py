@@ -144,6 +144,10 @@ class MemoryBridge:
             "decode_hops": result.get("decode_hops", 0),
             "ipi_events": result.get("ipi_events", []),
             "signature": result.get("signature", ""),
+            # No external verifiers exist yet; traces saved on self-score >= 0.80
+            # are marked unverified. Once verifiers are implemented, flip to True
+            # only on verifier pass.
+            "verified": False,
         }
 
         content = json.dumps(entry, ensure_ascii=False)

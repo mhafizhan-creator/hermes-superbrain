@@ -92,6 +92,14 @@ class SpeculativeDecoder:
         self._fallback_cycles = 0
         self._tokens_saved_total = 0
 
+    # Hardware note: on a single 8 GB GPU, a second draft model cannot be staged
+    # (staging both degrades throughput to ~3.5-4 tok/s vs 52.6 tok/s clean).
+    # Draft and verify run on the same model via the same HTTP API, so there is
+    # no KV-cache sharing — drafting costs roughly the same as verifying.
+    # Measure latency with speculation on vs off before keeping; remove if it
+    # does not reduce wall-clock time. LM Studio's own speculative decoding with
+    # a tiny draft model is the alternative if VRAM allows.
+
     # ------------------------------------------------------------------ public API
 
     def draft_and_verify(

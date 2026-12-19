@@ -10,6 +10,12 @@ validates compatibility before loading.
 Plugins live as directories with a ``plugin.yaml`` manifest and an
 ``__init__.py`` exporting ``register(ctx)`` (the Hermes plugin contract).
 
+**Isolation note:** plugins are loaded in-process via ``importlib``. A loaded
+plugin can do anything the host process can — sandbox levels (none/process/
+container) are declarative only until out-of-process execution (container or
+WASM) with signed manifests is implemented. Until then, limit the registry to
+trusted local plugins you have reviewed; do not add remote install or discovery.
+
 Usage:
     from superbrain.plugin_registry import PluginRegistry
     reg = PluginRegistry(registry_path="~/.superbrain/plugins")
