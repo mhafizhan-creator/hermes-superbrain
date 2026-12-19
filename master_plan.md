@@ -244,7 +244,7 @@ C:/Users/User/hermes-superbrain-work/
 | Hermes loader harness | 19/19 passed |
 
 **Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10).**
-**All numbers were measured on `qwen3.5-9b` (9B model) in LM Studio. Release model pinned to 4B (`qwen3.8-4b-distill`). Eval re-run on 4B in progress — `pipeline@high` started Dec 19.**
+**All numbers were measured on `qwen3.5-9b` (9B model) in LM Studio. Release model pinned to 4B (`qwen3.8-4b-distill`). Eval re-run on 4B in progress — `pipeline@high` started Dec 19 (checkpointing enabled).**
 - baseline_plain: 71.1% (32/45) [9B]
 - pipeline@low: 73.3% (33/45) [9B]
 - pipeline@medium: 73.3% (33/45) [9B]
@@ -260,7 +260,7 @@ C:/Users/User/hermes-superbrain-work/
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
-> **Eval runner:** record model ID, quantisation and harness commit in every result file. Refuse to run if memory or response cache isolation is not active.
+> **Eval runner:** record model ID, quantisation and harness commit in every result file. Refuse to run if memory or response cache isolation is not active. Checkpoints saved per item — `--resume-from` supports pausing/resuming.
 
 ---
 
