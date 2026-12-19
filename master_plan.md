@@ -231,7 +231,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 ### Phase 3: Longer (1–2 months)
 | Item | Description | Effort | Impact |
 |------|-------------|--------|--------|
-| Computer use | Browser automation, file system access, terminal control | 2–3 weeks | High |
+| Computer use | ✅ DONE (P3.1) — `superbrain/computer_use.py`: browser automation (Playwright, lazy import), file system access with path-traversal guards, terminal control with blocked patterns + approval callback; 32 unit tests; all fail-closed | 2–3 weeks | High |
 | Plugin registry | Third-party reasoning engine plugins | 2 weeks | Medium |
 | Paid tier | License keys, fingerprint binding, metered usage | 2–3 weeks | Business |
 
