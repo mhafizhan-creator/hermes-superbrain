@@ -607,7 +607,7 @@ class ReasoningEngine:
     def reason(
         self,
         issue: str,
-        effort: str = "medium",
+        effort: str = "none",
         model: str | None = None,
         cloud_api_key: str | None = None,
         provider: str | None = None,
