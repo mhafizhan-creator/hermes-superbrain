@@ -458,8 +458,13 @@ def run_eval(
             quantisation = get_quantisation()
             harness_commit = get_harness_commit()
             output_path = save_results(
-                results, config, model_id, quantisation, harness_commit,
+                results,
+                config,
+                model_id,
+                quantisation,
+                harness_commit,
                 append=(output_path is not None),
+                path=output_path,
             )
 
     return results
@@ -472,21 +477,26 @@ def save_results(
     quantisation: str | None = None,
     harness_commit: str | None = None,
     append: bool = False,
+    path: str | None = None,
 ) -> str:
     """Save results to JSONL file with metadata header.
 
     First line is a JSON object with metadata; subsequent lines are results.
     Set append=True to add results to an existing file without rewriting.
+    Pass path to write to a specific file (used for incremental checkpointing).
     """
     results_dir = REPO_ROOT / "evals" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = time.strftime("%Y%m%d_%H%M%S")
-    output_path = results_dir / f"{config}_{timestamp}.jsonl"
+    if path is None:
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        output_path = results_dir / f"{config}_{timestamp}.jsonl"
+    else:
+        output_path = Path(path)
 
     meta = {
         "config": config,
-        "timestamp": timestamp,
+        "timestamp": time.strftime("%Y%m%d_%H%M%S"),
         "model_id": model_id,
         "quantisation": quantisation,
         "harness_commit": harness_commit,
