@@ -482,7 +482,7 @@ def save_results(
     """Save results to JSONL file with metadata header.
 
     First line is a JSON object with metadata; subsequent lines are results.
-    Set append=True to add results to an existing file without rewriting.
+    Set append=True to add only new results to an existing file without rewriting.
     Pass path to write to a specific file (used for incremental checkpointing).
     """
     results_dir = REPO_ROOT / "evals" / "results"
@@ -511,7 +511,14 @@ def save_results(
     with open(output_path, mode, encoding="utf-8") as f:
         if not append:
             f.write(json.dumps({"__meta__": meta}) + "\n")
-        for result in results:
+        # When appending, only write results not yet in the file.
+        # Count existing result lines (skip __meta__ header).
+        start_idx = 0
+        if append and output_path.exists():
+            with open(output_path, "r", encoding="utf-8") as rf:
+                existing = sum(1 for ln in rf if ln.strip() and "__meta__" not in ln)
+            start_idx = existing
+        for result in results[start_idx:]:
             f.write(json.dumps(asdict(result)) + "\n")
 
     return str(output_path)
