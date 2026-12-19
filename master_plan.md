@@ -305,11 +305,10 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ### Phase 1: Quality Wins (2–3 weeks) — 🟡 Partially Complete
 
-Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py`). Escalation router exists (`superbrain/escalation.py`, `tests/test_escalation.py`). Self-consistency method exists (`superbrain/reasoning.py`, `tests/test_self_consistency.py`). Code verifier not yet built — sandboxes code execution but doesn't wire into eval scoring.
+Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py`). Code verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py` — 5 tests added). Escalation router exists (`superbrain/escalation.py`, `tests/test_escalation.py`). Self-consistency method exists (`superbrain/reasoning.py`, `tests/test_self_consistency.py`).
 
 Items remaining:
 
-- Code verifier — Run model code in sandbox against unit tests (like MathVerifier but for code) — 3 days — High (needed for code eval scoring + verified memory saves)
 - Self-consistency@N on native_thinking — Sample N answers, vote on `FINAL:`, report agreement vs correctness — 3 days — High (cheapest likely accuracy gain; produces router signal)
 - Gate ablation on full 45 items — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively — 1 week — Medium (confirm on full set)
 - Local→cloud escalation router — Escalate when agreement < threshold or verifier fails — 1 week — High (cost/quality balance)
@@ -370,4 +369,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — self-consistency@N, full ablation, and escalation router remaining. Native_thinking should be default on 4B; gates as optional explain mode.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Phase 1 partially complete — self-consistency@N running, full ablation, and escalation router remaining. Native_thinking should be default on 4B; gates as optional explain mode.
