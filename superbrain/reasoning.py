@@ -4,22 +4,14 @@
 # This file is part of the Superbrain Hybrid AI Load Balancer project.
 # See LICENSE file for full license text.
 
-"""Hermes brain: Claude Fable adaptive thinking + ChatGPT Astra reasoning effort + Gemini 4 Neon long-context patterns.
+"""Hermes brain: gated reasoning engine (SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT).
 
-Mixture of three frontier reasoning styles:
+Mixture of reasoning patterns inspired by published research from frontier AI labs
+(adaptive thinking blocks, gated reasoning steps, self-verification, multi-pass depth,
+unified token pool, planner-executor, prefix caching, IPI hardening).
 
-- Claude Fable (Anthropic): adaptive thinking is always on. The model works through the
-  problem in its own words before answering; each reasoning step arrives as a `thinking`
-  block ahead of the final `text` answer. Thinking carries a `signature` so it can be
-  passed back unchanged across turns (reasoning continuity), and thinking can appear again
-  between steps. Raw chain of thought is never returned -- only a summary per step.
-- ChatGPT Astra / o-family (OpenAI): `reasoning.effort` (none..max) guides how much the
-  model thinks before responding. Reasoning tokens are internal and counted; planning and
-  tool-like checking are woven into the reasoning pass.
-- Gemini 4 Neon (Google): unified 1M-token input-thinking-output pool, background
-  long-decode chaining, lean token calibration (deduplicated intermediate loops),
-  planner-executor splitting, implicit prefix caching on 4K+ token prefixes, and
-  hardened indirect prompt injection (IPI) resistance.
+Note: This is not an official implementation of any proprietary system. Feature
+attributions describe design inspiration, not affiliation.
 
 Gate pipeline (Fable Mode five gates, injected as an explicit cognitive procedure so small
 local models can follow frontier reasoning habits):
@@ -97,6 +89,7 @@ from typing import Any
 from superbrain.memory_bridge import MemoryBridge
 from superbrain.tool_sandbox import SandboxedTool
 from superbrain.constitution import ConstitutionalFilter
+from superbrain.verifiers import get_verifier, VerifierResult
 
 logger = logging.getLogger("superbrain.reasoning")
 
@@ -931,6 +924,21 @@ class ReasoningEngine:
                     _verdict.reason,
                 )
 
+        # --- Verifier integration (Phase 1): external verifiers grade the answer
+        # Only verified traces are injected into cross-session memory.
+        verified = False
+        verifier_results: list[dict] = []
+        if answer:
+            for vname in ("math", "code", "schema", "domain"):
+                try:
+                    v = get_verifier(vname)
+                    vr = v.check({"issue": issue}, answer)
+                    verifier_results.append({"verifier": vname, **vars(vr)})
+                    if vr.passed:
+                        verified = True
+                except Exception:
+                    logger.debug("Verifier %s failed: %s", vname, exc)
+
         # --- Save trace to cross-session memory (BigBrain Paid) ---
         # Persist verified reasoning traces so future sessions can recall them.
         try:
@@ -945,6 +953,7 @@ class ReasoningEngine:
                 "decode_hops": decode_hops,
                 "ipi_events": ipi_events,
                 "signature": signature,
+                "verifier_results": verifier_results,
             }
             self.memory.save_trace(
                 issue=issue,
@@ -953,8 +962,10 @@ class ReasoningEngine:
                 provider=provider,
                 model=actual_model,
                 rlvr_score=rlvr_scores.get("report", 0.0) if rlvr_scores else None,
+                verified=verified,
             )
         except Exception:
+            logger.debug("Memory bridge save skipped (BigBrain unavailable)")
             logger.debug("Memory bridge save skipped (BigBrain unavailable)")
 
         return ReasoningResult(
