@@ -225,7 +225,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 |------|-------------|--------|--------|
 | Multi-agent debate (3→5 agents) | Scale from 2 to 5 agents; add adversarial critic agent | 1 week | Medium-High |
 | Structured artifacts | Code blocks, tables, citations with confidence per section | 1–2 days | Medium |
-| Constitutional filter | Safety check on final answer before returning | 1–2 days | Medium |
+| Constitutional filter | Safety check on final answer before returning | ✅ DONE (P2.3) — `superbrain/constitution.py` + `reasoning.py` integration; fail-closed refuse/sanitize/pass; 24 unit tests; wired into `reason()` with no behavior change when unset | 1–2 days | Medium |
 | Speculative decoding | Share KV cache across gates; draft model for faster generation | 1 week | Low-Medium |
 
 ### Phase 3: Longer (1–2 months)

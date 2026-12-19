@@ -96,6 +96,7 @@ from typing import Any
 
 from superbrain.memory_bridge import MemoryBridge
 from superbrain.tool_sandbox import SandboxedTool
+from superbrain.constitution import ConstitutionalFilter
 
 logger = logging.getLogger("superbrain.reasoning")
 
@@ -361,6 +362,7 @@ class ReasoningResult:
     decode_hops: int = 0
     planner_mode: bool = False
     executor_results: list = field(default_factory=list)
+    constitution_violations: list = field(default_factory=list)
 
 
 @dataclass
@@ -611,6 +613,7 @@ class ReasoningEngine:
         token_budget_total: int = NEON_TOKEN_POOL,
         planner_mode: bool = False,
         temperature: float = 0.2,
+        constitution_filter: ConstitutionalFilter | None = None,
     ) -> ReasoningResult:
         """Run one Fable+Astra+Neon reasoning pass over *issue*.
 
@@ -904,6 +907,30 @@ class ReasoningEngine:
             "model": actual_model,
         }))
 
+        # --- Constitutional safety filter (P2.3) ---
+        # Fail-closed check before the answer leaves the engine. When a filter is
+        # provided, refused/sanitized answers replace the raw answer and the
+        # violations are recorded on the result for observability. Filtered
+        # answers are also what gets persisted to cross-session memory below.
+        constitution_violations: list = []
+        if constitution_filter is not None:
+            _verdict = constitution_filter.check(answer, context=issue)
+            if not _verdict.passed:
+                answer = _verdict.filtered_answer or ""
+                constitution_violations = [
+                    {
+                        "principle": v["principle"],
+                        "severity": v["severity"],
+                        "action": _verdict.action,
+                    }
+                    for v in _verdict.violations
+                ]
+                logger.info(
+                    "Constitutional filter %s: %s",
+                    _verdict.action,
+                    _verdict.reason,
+                )
+
         # --- Save trace to cross-session memory (BigBrain Paid) ---
         # Persist verified reasoning traces so future sessions can recall them.
         try:
@@ -960,6 +987,7 @@ class ReasoningEngine:
             decode_hops=decode_hops,
             planner_mode=planner_mode,
             executor_results=executor_results,
+            constitution_violations=constitution_violations,
         )
 
     def _plan_issue(
