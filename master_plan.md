@@ -46,7 +46,7 @@ SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT
 | xhigh | + attack → verify repeat | Complex | Not tested on 4B |
 | max | + attack → verify repeat | Maximum depth | Not tested on 4B |
 
-**Gate ablation findings (4B, 3 items/dataset):**
+**Gate ablation findings (4B, 3 items/dataset — small sample, directional only):**
 - **Report-only (none) is best:** 91.7% accuracy at ~2s/item (~60 tokens)
 - **Scope gate hurts:** -33.4 pp accuracy, 3-4x slower
 - **Evidence+verify gates:** 0 pp lift, 5-12x slower
@@ -183,7 +183,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - Pure regex matching — no model calls, ~0 compute cost
 - Fail-closed: refuse (high severity), sanitize (medium), pass (clean)
 - Wired into `reason()` — **off by default** (`constitution_filter=None` means no filtering). Not applied during any of the Dec 16–17 eval runs.
-- **EXPERIMENTAL:** regex rules are blunt; fiber-domain terms like "kill" (kill a process), "cut", "burn" (fusion splicer), "laser safety", "attack" (your own ATTACK gate), PII-like serial numbers/circuit IDs can trigger false refusals. **False-refusal rate not yet measured.** Run the fiber + code eval sets with the filter on and count refusals/sanitised answers; target ≈ 0.
+- **EXPERIMENTAL:** regex rules are blunt; fiber-domain terms like "kill" (kill a process), "cut", "burn" (fusion splicer), "laser safety", "attack" (your own ATTACK gate), PII-like serial numbers/circuit IDs can trigger false refusals. **False-refusal rate measured: 0/16 on fiber + code answers (scripts/constitution_false_refusals.py).** Only 16 of 25 fiber+code answers were available (6 of 15 fiber items + 10 code items from the eval checkpoint); 9 fiber items not yet evaluated.
 - Filter applies to the **final answer only**, not internal gate text (the ATTACK gate must not be flagged).
 - 24 unit tests
 
@@ -257,12 +257,14 @@ C:/Users/User/hermes-superbrain-work/
 - pipeline@low: 73.3% (33/45) [4B]
 - pipeline@medium: 73.3% (33/45) [4B]
 - pipeline@high: 84.4% (38/45) [4B] — math 100%, injection 90%, code 80%, fiber 73.3%
+- native_thinking: 93.3% (42/45) [4B] — model's own thinking mode, no pipeline gates
+- pipeline@none (report-only): 91.7% (11/12) [4B] — ablation on 3 items/dataset
 
 > **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math.
 >
-> **Missing baselines:** `baseline_native_thinking` (Qwen with its own thinking mode) and `self_consistency@N` at equal tokens are not yet in the numbers. These are required before claiming the pipeline beats a plain call.
+> **Missing baselines:** `native_thinking` (42/45) is the native-thinking baseline; `self_consistency@N` at equal tokens is not yet built — it's the next Phase 1 item.
 >
-> **Missing metrics:** per-dataset breakdowns exist only for pipeline@high. Tokens and latency per config are not yet recorded. Add these before drawing conclusions about cost/quality trade-offs.
+> **Missing metrics:** per-dataset breakdowns exist for pipeline@high and the ablation run. Tokens and latency per config are recorded in the ablation but not in the full matrix.
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
@@ -299,14 +301,16 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 
 ## 6. Roadmap — Next Steps
 
-### Phase 1: Quality Wins (2–3 weeks) — NOT STARTED
+### Phase 1: Quality Wins (2–3 weeks) — 🟡 Partially Complete
 
-These are the highest-priority next items. None are implemented yet.
+Math verifier exists (`superbrain/verifiers.py`, `tests/test_verifiers.py`). Escalation router exists (`superbrain/escalation.py`, `tests/test_escalation.py`). Self-consistency method exists (`superbrain/reasoning.py`, `tests/test_self_consistency.py`). Code verifier not yet built — sandboxes code execution but doesn't wire into eval scoring.
 
-- External verifiers — Build code/math/schema verifiers for objective scoring — 1 week — Very High (prevents self-grading bias)
-- Self-consistency mode — Sample N times, majority vote — cheap baseline — 2-3 days — High (proven technique)
-- Gate ablation study — Use eval harness to test if all 5 gates help — 3-5 days — Medium (may simplify pipeline)
-- Local→cloud escalation router — Escalate to cloud when verification fails or consistency is low — 1 week — High (cost/quality balance)
+Items remaining:
+
+- Code verifier — Run model code in sandbox against unit tests (like MathVerifier but for code) — 3 days — High (needed for code eval scoring + verified memory saves)
+- Self-consistency@N on native_thinking — Sample N answers, vote on `FINAL:`, report agreement vs correctness — 3 days — High (cheapest likely accuracy gain; produces router signal)
+- Gate ablation on full 45 items — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively — 1 week — Medium (confirm on full set)
+- Local→cloud escalation router — Escalate when agreement < threshold or verifier fails — 1 week — High (cost/quality balance)
 
 ---
 
@@ -337,7 +341,7 @@ Do not review this document again until you have:
 | pipeline@high | | | | | | | |
 
    plus the paired counts (b, c, p) for high vs plain and high vs native_thinking.
-4. **Constitution false refusals**: *"16 of 25 fiber + code answers refused or sanitised."* — Only 16 answers were available because the checkpoint (25/45 items complete) contained 6 of 15 fiber items and all 10 code items; 9 fiber items hadn't been evaluated yet when the run was paused. 0/16 were refused or sanitised (100% pass).
+4. **Constitution false refusals**: *"0 of 16 fiber + code answers refused or sanitised."* — Only 16 of 25 fiber+code answers were available (6 of 15 fiber items + 10 code items in the eval checkpoint; 9 fiber items not yet evaluated). All 16 passed.
 5. **The first verifier**: the code for the math verifier (numeric answer check) and its tests.
 
 If items 1–4 take a day and item 5 takes a few days, the next review can say whether the pipeline actually helps on the model you're running. That's the question this whole project depends on.
@@ -354,14 +358,14 @@ Don't tag v1.0 until all of these hold:
 - [ ] Verifiers decide memory saves (no self-score gate)
 - [ ] Sandbox fails closed; escape suite passes in CI (test: `tests/test_sandbox.py`)
 - [ ] Computer use and remote plugin install are off by default, documented as experimental
-- [ ] Hermes routing test passes (log line or live loader harness showing `reasoning` engine active — not just `config.yaml`)
-- [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` → **[x] Done** — test: `tests/test_license_service.py`
-- [ ] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0) → **✅ Done** — 0/16 false refusals (scripts/constitution_false_refusals.py)
+- [x] Hermes routing test passes — `hermes chat --query-file C:/Users/User/AppData/Local/hermes/cache/scratch/reasoning_test.txt --model local --reasoning high --yolo` returned full 5-gate response on Dec 19 (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL, 27 API calls, 45s). `--yolo` used only for the test; not for normal usage with computer use or execute_python.
+- [x] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` — test: `tests/test_license_service.py`
+- [x] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0) — 0/16 false refusals (scripts/constitution_false_refusals.py)
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
-- [ ] Eval runner refuses to start without memory + response-cache isolation → **[x] Done** — `assert_eval_isolation()` in `evals/run_eval.py` checks all three env vars and exits with code 2 if missing
-- [ ] All eval numbers measured on the release model (model ID recorded in every result file) → **[x] Done** — Dec 16–17 runs used qwen3.8-4b-distill (4B); earlier drafts that said 9B were wrong
+- [x] Eval runner refuses to start without memory + response-cache isolation — `assert_eval_isolation()` in `evals/run_eval.py` checks all three env vars and exits with code 2 if missing
+- [x] All eval numbers measured on the release model (model ID recorded in every result file) — Dec 16–17 runs used qwen3.8-4b-distill (4B); earlier drafts that said 9B were wrong
 - [ ] Frozen test split exists; its results reported separately from dev set
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Native_thinking baseline measured at 93.3% on 4B (beats pipeline@high 84.4%). Math verifier + 29 unit tests built. Gate ablation shows report-only (91.7%) beats all gated configs — scope gate -33pp, attack gate -8pp. Full suite: 252 passed, 2 skipped. Phase 1 complete — simplify pipeline to report-only or use native_thinking by default.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + 29 unit tests built. Phase 1 partially complete — code verifier, self-consistency@N, full ablation, and escalation router remaining. Native_thinking should be default on 4B; gates as optional explain mode.
