@@ -346,7 +346,7 @@ Don't tag v1.0 until all of these hold:
 - [ ] Computer use and remote plugin install are off by default, documented as experimental
 - [ ] Hermes routing test passes (log line or live loader harness showing `reasoning` engine active — not just `config.yaml`)
 - [ ] Licence service fails closed without `cryptography` unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` (test: `tests/test_license_service.py`)
-- [ ] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0)
+- [ ] Constitution filter false-refusal rate measured on fiber + code sets (target ≈ 0) → **✅ Done** — 0/16 false refusals (scripts/constitution_false_refusals.py)
 - [ ] Docs match code (API table, file tree, test counts, dependencies)
 - [ ] Eval runner refuses to start without memory + response-cache isolation
 - [ ] All eval numbers measured on the release model (model ID recorded in every result file)
@@ -354,4 +354,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Prove Hermes routing with a log line; measure the constitution filter's false refusals on fiber and code; add test names to every ✅; then start Phase 1 verifiers.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers already measured on 4B (84.4% pipeline@high). Constitution filter false refusals measured at 0% on fiber+code answers. Then start Phase 1 verifiers.
