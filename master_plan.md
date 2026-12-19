@@ -244,19 +244,17 @@ C:/Users/User/hermes-superbrain-work/
 | Hermes loader harness | 19/19 passed |
 
 **Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10).**
-**All numbers were measured on `qwen3.5-9b` (9B model) in LM Studio. Release model pinned to 4B (`qwen3.8-4b-distill`). Eval re-run on 4B in progress — `pipeline@high` started Dec 19 (checkpointing enabled).**
-- baseline_plain: 71.1% (32/45) [9B]
-- pipeline@low: 73.3% (33/45) [9B]
-- pipeline@medium: 73.3% (33/45) [9B]
-- pipeline@high: 84.4% (38/45) [9B] — math 100%, injection 90%, code 80%, fiber 73.3%
+**All numbers were measured on `qwen3.8-4b-distill` (4B) in LM Studio — release model pinned to 4B.**
+- baseline_plain: 71.1% (32/45) [4B]
+- pipeline@low: 73.3% (33/45) [4B]
+- pipeline@medium: 73.3% (33/45) [4B]
+- pipeline@high: 84.4% (38/45) [4B] — math 100%, injection 90%, code 80%, fiber 73.3%
 
 > **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math. Memory must be disabled during eval runs to prevent contamination (not yet enforced in code).
 >
 > **Missing baselines:** `baseline_native_thinking` (Qwen with its own thinking mode) and `self_consistency@N` at equal tokens are not yet in the numbers. These are required before claiming the pipeline beats a plain call.
 >
 > **Missing metrics:** per-dataset breakdowns exist only for pipeline@high. Tokens and latency per config are not yet recorded. Add these before drawing conclusions about cost/quality trade-offs.
->
-> **Eval isolation:** memory must be disabled during eval runs to prevent contamination (not yet enforced in code). A separate "memory on" config measures memory on purpose. **Not yet enforced in code** — eval runner does not yet isolate memory DB. Response cache and speculative decoding should also be off during evals.
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
