@@ -312,7 +312,7 @@ These are the highest-priority next items. None are implemented yet.
 - SuperBrain API server: Running on `127.0.0.1:8765`
 - GitHub: Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
 - LM Studio: qwen3.8-4b-distill on `127.0.0.1:1234` (release model pinned to 4B)
-- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing not yet proven** — no log line or live loader harness output showing the `reasoning` engine is actually handling requests.
+- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing proven** — `hermes chat --query-file` test returned full 5-gate response (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL) on Dec 19, run via `local` model (qwen3.8-4b-distill), 45s duration, 27 API calls, no "reasoning-engine not found" fallback.
 
 ---
 
