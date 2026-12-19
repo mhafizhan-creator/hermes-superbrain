@@ -26,12 +26,20 @@ from superbrain.reasoning import ReasoningEngine, ReasoningResult
 
 logger = logging.getLogger("superbrain.debate_orchestrator")
 
-# Different perspectives each sub-agent takes
+# Different perspectives each sub-agent takes.
+# Index -1 is reserved for the adversarial critic: it receives the provisional
+# winning answer and is tasked with finding flaws, errors, weak assumptions,
+# missing edge cases, and hallucinations before consensus is finalized.
 AGENT_PERSPECTIVES = [
     "primary analysis and core solution",
     "edge cases, failure modes, and alternative approaches",
     "verification, cross-checking, and risk assessment",
+    "second opinion and independent re-derivation",
+    "adversarial critic — find flaws, errors, weak assumptions, missing edge "
+    "cases, and hallucinations in the best answer",
 ]
+
+CRITIC_INDEX = len(AGENT_PERSPECTIVES) - 1  # last perspective is the critic
 
 
 class DebateOrchestrator:
@@ -64,10 +72,12 @@ class DebateOrchestrator:
           - winner_agent: index of the highest-RLVR agent
         """
         agent_results: list[dict[str, Any]] = []
+        critic_result: dict[str, Any] | None = None
 
-        # Run each agent with a different perspective
-        for i in range(self.n_agents):
-            perspective = AGENT_PERSPECTIVES[i % len(AGENT_PERSPECTIVES)]
+        # --- Round 1: run perspective agents (excluding the critic) ---
+        perspective_count = min(self.n_agents, CRITIC_INDEX)
+        for i in range(perspective_count):
+            perspective = AGENT_PERSPECTIVES[i]
             perspective_issue = (
                 f"{issue}\n\n[Agent perspective: focus on {perspective}]"
             )
@@ -86,6 +96,7 @@ class DebateOrchestrator:
                     "perspective": perspective,
                     "result": result,
                     "rlvr_avg": self._avg_rlvr(result),
+                    "is_critic": False,
                 })
             except Exception as exc:  # fail closed for this agent
                 logger.warning("Debate agent %d failed: %s", i + 1, exc)
@@ -95,9 +106,10 @@ class DebateOrchestrator:
                     "result": None,
                     "rlvr_avg": 0.0,
                     "error": str(exc),
+                    "is_critic": False,
                 })
 
-        # Filter out failed agents
+        # Filter out failed perspective agents
         valid = [a for a in agent_results if a["result"] is not None]
         if not valid:
             return {
@@ -109,46 +121,115 @@ class DebateOrchestrator:
                 "error": "all_agents_failed",
             }
 
-        # Find winner (highest average RLVR)
+        # Find provisional winner (highest average RLVR)
         winner = max(valid, key=lambda a: a["rlvr_avg"])
         winner_idx = agent_results.index(winner)
 
+        # --- Round 1b: adversarial critic critiques the provisional winner ---
+        if self.n_agents > CRITIC_INDEX:
+            critic_issue = (
+                f"{issue}\n\n"
+                f"[Adversarial critic: review the candidate answer below and find "
+                f"flaws, errors, weak assumptions, missing edge cases, or "
+                f"hallucinations. Be skeptical and specific.]\n\n"
+                f"Candidate answer (agent {winner_idx+1}):\n"
+                f"{winner['result'].answer}\n\n"
+                f"Report any problems you find, or state that the answer appears sound."
+            )
+            try:
+                critic = self.engine.reason(
+                    critic_issue,
+                    effort=effort,
+                    model=model,
+                    cloud_api_key=cloud_api_key,
+                    provider=provider,
+                    tools=tools,
+                )
+                critic_result = {
+                    "agent_id": f"agent-{CRITIC_INDEX+1}",
+                    "perspective": AGENT_PERSPECTIVES[CRITIC_INDEX],
+                    "result": critic,
+                    "rlvr_avg": self._avg_rlvr(critic),
+                    "is_critic": True,
+                }
+                agent_results.append(critic_result)
+            except Exception as exc:  # fail closed for critic
+                logger.warning("Adversarial critic failed: %s", exc)
+                critic_result = {
+                    "agent_id": f"agent-{CRITIC_INDEX+1}",
+                    "perspective": AGENT_PERSPECTIVES[CRITIC_INDEX],
+                    "result": None,
+                    "rlvr_avg": 0.0,
+                    "error": str(exc),
+                    "is_critic": True,
+                }
+                agent_results.append(critic_result)
+
         # Compute consensus score: average pairwise similarity of answers
+        # (excluding the critic, whose job is to disagree)
         consensus_score = self._compute_consensus(valid)
 
         # Synthesize: use winner's answer, enriched with insights from other agents
         consensus_answer = self._synthesize(valid, winner)
 
-        # If consensus is low, flag for re-debate with higher effort
+        # Incorporate critic findings: if critic found flaws, lower consensus
+        # weight and consider a reconciliation round.
+        critic_found_flaws = False
+        if critic_result is not None and critic_result["result"] is not None:
+            critic_text = (critic_result["result"].answer or "").lower()
+            flaw_signals = [
+                "flaw", "error", "wrong", "incorrect", "missing",
+                "assumption", "hallucination", "not sound", "problem",
+                "concern", "overlook", "fail",
+            ]
+            critic_found_flaws = any(s in critic_text for s in flaw_signals)
+
+        # Re-debate triggers: low consensus OR critic found flaws
         debate_rounds = 1
-        if consensus_score < 0.6 and effort in ("high", "xhigh", "max"):
+        needs_round2 = (
+            consensus_score < 0.6
+            or critic_found_flaws
+        ) and effort in ("high", "xhigh", "max")
+        if needs_round2:
             debate_rounds = 2
-            # Second round: all agents re-read the dissenting views
+            # Second round: reconcile winner with dissenting views + critic findings
             dissenting = [a for a in valid if a["agent_id"] != winner["agent_id"]]
+            parts = [
+                f"Original issue: {issue}\n",
+                f"Candidate answer (agent {winner_idx+1}):\n"
+                f"{winner['result'].answer}\n",
+            ]
             if dissenting:
-                synthesis_input = (
-                    f"Original issue: {issue}\n\n"
-                    f"Winning answer (agent {winner_idx+1}): {winner['result'].answer}\n\n"
-                    f"Dissenting views:\n"
-                    + "\n".join(
-                        f"[{a['agent_id']}] {a['result'].answer[:300]}..."
-                        for a in dissenting
-                    )
-                    + "\n\nReconcile these views into a single consistent answer."
+                parts.append("Dissenting views:\n")
+                parts.extend(
+                    f"[{a['agent_id']}] {a['result'].answer[:300]}...\n"
+                    for a in dissenting
                 )
-                try:
-                    reconciled = self.engine.reason(
-                        synthesis_input,
-                        effort=effort,
-                        model=model,
-                        cloud_api_key=cloud_api_key,
-                        provider=provider,
-                        tools=tools,
-                    )
-                    consensus_answer = reconciled.answer
-                    consensus_score = max(consensus_score, self._avg_rlvr(reconciled))
-                except Exception as exc:
-                    logger.warning("Debate round 2 failed: %s", exc)
+            if critic_result is not None and critic_result["result"] is not None:
+                parts.append(
+                    f"Adversarial critic findings:\n"
+                    f"{critic_result['result'].answer}\n"
+                )
+            parts.append(
+                "\nReconcile these views into a single consistent answer, "
+                "addressing the critic's concerns."
+            )
+            synthesis_input = "\n".join(parts)
+            try:
+                reconciled = self.engine.reason(
+                    synthesis_input,
+                    effort=effort,
+                    model=model,
+                    cloud_api_key=cloud_api_key,
+                    provider=provider,
+                    tools=tools,
+                )
+                consensus_answer = reconciled.answer
+                consensus_score = max(
+                    consensus_score, self._avg_rlvr(reconciled)
+                )
+            except Exception as exc:
+                logger.warning("Debate round 2 failed: %s", exc)
 
         return {
             "consensus_answer": consensus_answer,
@@ -157,6 +238,12 @@ class DebateOrchestrator:
             "debate_rounds": debate_rounds,
             "winner_agent": winner["agent_id"],
             "winner_rlvr": round(winner["rlvr_avg"], 3),
+            "critic_findings": (
+                critic_result["result"].answer
+                if critic_result is not None
+                and critic_result["result"] is not None
+                else None
+            ),
         }
 
     # ------------------------------------------------------------------ internals

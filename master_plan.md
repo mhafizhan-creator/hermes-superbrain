@@ -223,7 +223,7 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
 ### Phase 2: Medium (2–4 weeks)
 | Item | Description | Effort | Impact |
 |------|-------------|--------|--------|
-| Multi-agent debate (3→5 agents) | Scale from 2 to 5 agents; add adversarial critic agent | 1 week | Medium-High |
+| Multi-agent debate (3→5 agents) | ✅ DONE (P2.2) — 5 agents incl. adversarial critic that critiques the provisional winner before consensus; second round on low consensus OR critic flaws; critic_findings exposed | — | Medium-High |
 | Structured artifacts | Code blocks, tables, citations with confidence per section | 1–2 days | Medium |
 | Constitutional filter | Safety check on final answer before returning | ✅ DONE (P2.3) — `superbrain/constitution.py` + `reasoning.py` integration; fail-closed refuse/sanitize/pass; 24 unit tests; wired into `reason()` with no behavior change when unset | 1–2 days | Medium |
 | Speculative decoding | Share KV cache across gates; draft model for faster generation | 1 week | Low-Medium |
