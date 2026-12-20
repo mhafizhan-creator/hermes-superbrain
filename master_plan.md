@@ -122,7 +122,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 ### 2.10 Structured Output Formatter — 🟡 Partial
 
 - Markdown with: Answer, Confidence badge (🟢 High / 🟡 Medium / 🟠 Low / 🔴 Very Low / ⚪ Unverified), Reasoning Trace (collapsible), Tool Calls, Engine metrics, IPI events
-- Confidence badge by **verifier count**: 5/5 = High, 4/5 = Medium, ≤3/5 = Low. On the default single-pass path there is one sample and no verifier for most domains → badge is **Unverified**, not invented. A verifier pass raises it to High.
+- Confidence badge by **verifier/tool outcome**: programmatic verifier or deterministic tool recomputation passes → 🟢 Verified; fails → 🔴 Check this; no verifier exists for this question type → ⚪ Unverified. Never invent a level — on the default single-pass path most answers are Unverified.
 - One-line summary for quick display
 
 ### 2.11 API Server (WSGI on port 8765) — ✅ Done
@@ -132,7 +132,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 | /health | GET | — | Health check. Reports superbrain service status and version |
 | /metrics | GET | — | Prometheus metrics |
 | /auth/token | POST | — | Get JWT token (localhost-bound; token issuance gated on local API key) |
-| /v1/reason | POST | Bearer | Reasoning via single_pass (default) or gated pipeline (effort param) |
+| /v1/reason | POST | Bearer | Reasoning via `mode` param (`single_pass`, `thinking`, `explain`) |
 | /v1/reason/backend | GET | — | Auto-detect local/cloud/offline |
 | /v1/debate | POST | Bearer | Multi-agent debate with consensus |
 | /v1/sandbox/execute | POST | Bearer | Safe Python code execution |
@@ -209,7 +209,9 @@ C:/Users/User/hermes-superbrain-work/
 ├── superbrain/
 │   ├── __init__.py
 │   ├── api_server.py          # WSGI server runner (port 8765)
-│   ├── reasoning.py           # Core engine: 5-gate reasoning + constitution filter
+│   ├── reasoning.py           # Core engine: single_pass / thinking / explain modes
+│   ├── escalation.py          # Confidence-based cloud escalation router
+│   ├── fiber_toolkit.py       # Deterministic optical/PON/DWDM calculators
 │   ├── memory_bridge.py       # BigBrain Paid cross-session memory bridge
 │   ├── tool_sandbox.py        # Safe Python execution sandbox
 │   ├── debate_orchestrator.py — Multi-agent debate with consensus (3→5 agents + critic)
@@ -219,7 +221,7 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── ratelimit.py           — Rate limiting
 │   ├── auth.py                — JWT auth
 │   ├── license_service.py     — License key management (P3.3)
-│   ├── constitution.py        — Constitutional safety filter (P2.3)
+│   ├── constitution.py        — Constitutional safety filter (P2.3, deferred v1.1)
 │   ├── kv_cache_manager.py    — gate-prefix tracking metadata (P2.1)
 │   ├── speculative_decoding.py — Draft-verify decoder (P2.1)
 │   ├── computer_use.py        — Browser/file/terminal access (P3.1)
@@ -232,16 +234,24 @@ C:/Users/User/hermes-superbrain-work/
 │   └── plugin_loader.py      # Autoloads reasoning engine at Hermes restart
 ├── tests/
 │   ├── conftest.py
-│   ├── test_production_runtime.py  # 16 integration tests
+│   ├── test_production_runtime.py  # integration tests
 │   ├── test_constitutional_filter.py (24)
 │   ├── test_debate_orchestrator.py (15)
+│   ├── test_default_mode.py (5)
+│   ├── test_domain_injection_verifiers.py (8)
+│   ├── test_escalation.py (28)
+│   ├── test_fiber_toolkit.py (24)
 │   ├── test_memory_bridge.py (18)
+│   ├── test_orchestrator.py (8)
+│   ├── test_plugin.py (9)
 │   ├── test_plugin_registry.py (20)
-│   ├── test_speculative_decoding.py (23)
-│   ├── test_computer_use.py (32)
-│   ├── test_license_service.py (17)
 │   ├── test_sandbox.py       # Execution sandbox tests
-│   └── ...                   # 269 passed, 2 skipped total
+│   ├── test_speculative_decoding.py (21)
+│   ├── test_computer_use.py (32)
+│   ├── test_thinking_mode_smoke.py (1)
+│   ├── test_verifiers.py (34)
+│   ├── test_license_service.py (17)
+│   └── ...                   # 295 passed, 3 skipped total
 ├── evals/
 │   ├── results/              # Eval JSONL outputs (per-config, per-run)
 │   └── ...                   # Eval harness scripts
@@ -313,9 +323,9 @@ curl -X POST http://127.0.0.1:8765/v1/reason \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"issue": "Design a 12km fault-tolerant fiber network"}'
-
-Defaults: `mode="single_pass"`, `effort="none"`, `temperature=0` during evals. Use `"effort": "high"` only for the optional gated explain path.
 ```
+
+Defaults: `mode="single_pass"`, `temperature=0` during evals. `effort` is only used with `mode="explain"`.
 
 > On startup, Hermes logs at WARNING level if `context.engine` doesn't resolve to a loaded plugin. `/health` reports **superbrain's** own status and version (not Hermes routing). One integration test asserts Hermes routes through the reasoning plugin. **These Hermes-side behaviors are not yet implemented in the Hermes gateway code — they are requirements for the v1.0 release gate.**
 
@@ -370,7 +380,7 @@ Do the removals in one commit, run `pytest --collect-only`, and record the new c
 - SuperBrain API server: Running on `127.0.0.1:8765`
 - GitHub: Pushed to `mhafizhan-creator/hermes-superbrain` (main branch)
 - LM Studio: qwen3.8-4b-distill on `127.0.0.1:1234` (release model pinned to 4B)
-- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing proven** — `hermes chat --query-file C:/Users/User/AppData/Local/hermes/cache/scratch/reasoning_test.txt --model local --reasoning high --yolo` returned full 5-gate response (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL) on Dec 19, run via `local` model (qwen3.8-4b-distill), 45s duration, 27 API calls, no "reasoning-engine not found" fallback. Output began with `## 🎯 SCOPE` and ended with `## 📋 FINAL` (the pipeline's last gate is REPORT; `FINAL:` is the answer extractor line, which is correct). **Note:** native_thinking default path does not produce gate headers; routing proof for native path needs engine marker in response.
+- **Gateway restart:** Completed Dec 19. `context.engine: reasoning` confirmed in config.yaml. **Hermes routing proven** — `hermes chat --query-file C:/Users/User/AppData/Local/hermes/cache/scratch/reasoning_test.txt --model local --reasoning high --yolo` returned full 5-gate response (SCOPE/EVIDENCE/ATTACK/VERIFY/FINAL) on Dec 19, run via `local` model (qwen3.8-4b-distill), 45s duration, 27 API calls, no "reasoning-engine not found" fallback. Output began with `## 🎯 SCOPE` and ended with `## 📋 FINAL` (the pipeline's last gate is REPORT; `FINAL:` is the answer extractor line, which is correct). **Note:** `single_pass` default path does not produce gate headers; routing proof for single-pass path needs engine marker in response.
 
 ---
 
@@ -408,4 +418,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (93.3% single_pass, 84.4% pipeline@high, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation percentages retired (12-item run smaller than noise). `single_pass` replaced `native_thinking`/`baseline_plain` — same code (`engine.reason(issue, effort="none")`), no thinking-mode code path anywhere. Default explicitly set to `single_pass`; engine/path marker stamped on every response. Math verifier + code verifier + DomainVerifier + InjectionVerifier + 34 unit tests + 4 default-mode tests + 8 verifier tests built (269 passed, 2 skipped). Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Phase 1 partially complete — full ablation (45 items) remaining. Roadmap (§6): fiber tools, real thinking mode test, document lookup, router, pruning, 4B vs 9B comparison.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (93.3% single_pass, 84.4% pipeline@high, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation percentages retired (12-item run smaller than noise). `single_pass` replaced `native_thinking`/`baseline_plain` — same code (`engine.reason(issue, effort="none")`), no thinking-mode code path anywhere. Default explicitly set to `single_pass`; engine/path marker stamped on every response. Math verifier + code verifier + DomainVerifier + InjectionVerifier + fiber toolkit (24 tests) + thinking smoke test + default-mode tests + verifier tests built (295 passed, 3 skipped). Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Roadmap (§6): fiber tools, real thinking mode test, document lookup, router, pruning, 4B vs 9B comparison.

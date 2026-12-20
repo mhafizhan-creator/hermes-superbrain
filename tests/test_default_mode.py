@@ -57,3 +57,14 @@ def test_effort_rejected_on_non_explain_mode():
         eng.reason("hello", mode="single_pass", effort="high")
     with pytest.raises(ValueError, match="effort is only valid for mode='explain'"):
         eng.reason("hello", mode="thinking", effort="medium")
+
+
+def test_explain_mode_accepts_effort():
+    """mode='explain' accepts effort values and stamps path accordingly."""
+    eng = _offline_engine()
+    result = eng.reason("Design a link.", mode="explain", effort="low")
+    assert result.path == "explain@low", f"expected path='explain@low', got {result.path!r}"
+    assert result.effort == "low", f"expected effort='low', got {result.effort!r}"
+    result = eng.reason("Design a link.", mode="explain", effort="medium")
+    assert result.path == "explain@medium", f"expected path='explain@medium', got {result.path!r}"
+    assert result.effort == "medium", f"expected effort='medium', got {result.effort!r}"
