@@ -249,7 +249,7 @@ class EscalationRouter:
                 cloud = self.engine.reason(
                     issue,
                     mode="single_pass",
-                    effort=effort,
+                    effort="none",
                     model=model,
                     cloud_api_key=None,
                     provider=p.cloud_provider,

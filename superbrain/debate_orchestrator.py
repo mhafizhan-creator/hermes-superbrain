@@ -77,7 +77,8 @@ class DebateOrchestrator:
     def debate(
         self,
         issue: str,
-        effort: str = "high",
+        effort: str = "none",
+        mode: str = "single_pass",
         provider: str | None = None,
         model: str | None = None,
         cloud_api_key: str | None = None,
@@ -85,9 +86,8 @@ class DebateOrchestrator:
     ) -> dict[str, Any]:
         """Run multi-agent debate and return consensus result.
 
-        Each agent runs the full 7-gate pipeline with a different perspective.
-        Results are cross-verified; if they diverge significantly, additional
-        attack/verify cycles are triggered.
+        Each agent runs with the given mode/effort. Results are cross-verified;
+        if they diverge significantly, additional attack/verify cycles are triggered.
 
         Returns a dict with:
           - consensus_answer: the synthesized final answer
@@ -111,6 +111,7 @@ class DebateOrchestrator:
                 result = self.engine.reason(
                     perspective_issue,
                     effort=effort,
+                    mode=mode,
                     model=model,
                     cloud_api_key=cloud_api_key,
                     provider=provider,
@@ -165,6 +166,7 @@ class DebateOrchestrator:
                 critic = self.engine.reason(
                     critic_issue,
                     effort=effort,
+                    mode=mode,
                     model=model,
                     cloud_api_key=cloud_api_key,
                     provider=provider,
@@ -244,6 +246,7 @@ class DebateOrchestrator:
                 reconciled = self.engine.reason(
                     synthesis_input,
                     effort=effort,
+                    mode=mode,
                     model=model,
                     cloud_api_key=cloud_api_key,
                     provider=provider,

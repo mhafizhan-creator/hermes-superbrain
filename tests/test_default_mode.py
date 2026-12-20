@@ -8,6 +8,8 @@ even when the model is unreachable.
 """
 from __future__ import annotations
 
+import pytest
+
 from superbrain.reasoning import ReasoningEngine
 
 
@@ -34,10 +36,10 @@ def test_thinking_mode_wires_reasoning_effort():
 
 
 def test_pipeline_mode_stamps_path():
-    """mode="pipeline@high" stamps path="pipeline@high" with effort="high"."""
+    """mode="explain" stamps path="explain@high" with effort="high"."""
     eng = _offline_engine()
-    result = eng.reason("Design a fiber link.", mode="pipeline@high", effort="high")
-    assert result.path == "pipeline@high", f"expected path='pipeline@high', got {result.path!r}"
+    result = eng.reason("Design a fiber link.", mode="explain", effort="high")
+    assert result.path == "explain@high", f"expected path='explain@high', got {result.path!r}"
     assert result.effort == "high", f"expected effort='high', got {result.effort!r}"
 
 
@@ -46,3 +48,12 @@ def test_custom_mode_stamps_path():
     eng = _offline_engine()
     result = eng.reason("hello", mode="custom_engine")
     assert result.path == "custom_engine", f"expected path='custom_engine', got {result.path!r}"
+
+
+def test_effort_rejected_on_non_explain_mode():
+    """effort is only valid for mode='explain'; rejected otherwise."""
+    eng = _offline_engine()
+    with pytest.raises(ValueError, match="effort is only valid for mode='explain'"):
+        eng.reason("hello", mode="single_pass", effort="high")
+    with pytest.raises(ValueError, match="effort is only valid for mode='explain'"):
+        eng.reason("hello", mode="thinking", effort="medium")

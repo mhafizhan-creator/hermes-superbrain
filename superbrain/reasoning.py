@@ -529,7 +529,7 @@ class ReasoningEngine:
                 r = self.reason(
                     issue,
                     mode="single_pass",
-                    effort=effort,
+                    effort="none",
                     model=model,
                     cloud_api_key=cloud_api_key,
                     provider=provider,
@@ -632,13 +632,18 @@ class ReasoningEngine:
 
         Returns thinking blocks (Fable style) plus a final answer (Astra style), with
         reasoning-effort-controlled depth, Neon unified token pool, latent refinement,
-        RLVR scoring, Ultra Mode subagents, interleaved think-tool-think loops, IPI
-        hardening, lean token calibration, and implicit prefix caching.
+        RLVR scoring, interleaved think-tool-think loops, IPI hardening, lean token
+        calibration, and implicit prefix caching.
 
         *mode* names the engine/path taken and is stamped on the result as `path`.
-        `"single_pass"` (default) = clean single-pass, effort="none".
-        `"pipeline@<effort>"` = gated pipeline. `"thinking"` = model's real thinking
-        mode (passes reasoning_effort to LM Studio; needs a thinking-capable model).
+        `"single_pass"` (default) = clean single model call, effort="none".
+        `"thinking"` = single call passing `reasoning_effort` to LM Studio (requires a
+        thinking-capable model; wires `reasoning_tokens > 0`).
+        `"explain"` = multi-gate audit pipeline SCOPE → EVIDENCE → ATTACK → VERIFY →
+        REPORT; accepts optional `effort` ("low"/"medium"/"high").
+        *effort* is scoped strictly to `mode="explain"`; passing effort on any other
+        mode raises a ValueError.
+
         Set provider="auto" to auto-detect which AI is available (local preferred,
         then cloud, then offline). Pass *tools* to enable interleaved think-tool-think
         loops between gates. Set *planner_mode* to split planning from execution
@@ -648,9 +653,15 @@ class ReasoningEngine:
         if not issue:
             return ReasoningResult(issue=issue, effort=effort, model=self.model, provider="local", path=mode)
 
-        effort_key = effort.lower().strip() if isinstance(effort, str) else "medium"
+        # effort is scoped strictly to mode="explain"
+        if mode != "explain" and effort.lower().strip() != "none":
+            raise ValueError(
+                f"effort is only valid for mode='explain', got mode={mode!r} effort={effort!r}"
+            )
+
+        effort_key = effort.lower().strip() if isinstance(effort, str) else "none"
         if effort_key not in EFFORT_GATES:
-            effort_key = "medium"
+            effort_key = "none"
         model = model or self.model
         if provider == "auto" or provider is None:
             detected = self.detect_backend()
@@ -662,12 +673,17 @@ class ReasoningEngine:
         elif provider == "offline":
             self._offline_only = True
             cloud_api_key = None
-        gates = EFFORT_GATES[effort_key]
+
+        # Resolve gates from mode. explain uses EFFORT_GATES; single_pass/thinking use report-only.
+        if mode == "explain":
+            gates = EFFORT_GATES[effort_key]
+        else:
+            gates = EFFORT_GATES["none"]
 
         # Engine/path marker: stamp which engine/path produced this answer.
         path = mode
-        if mode.startswith("pipeline@"):
-            path = mode
+        if mode == "explain":
+            path = f"explain@{effort_key}"
         elif mode == "single_pass":
             path = "single_pass"
         elif mode == "thinking":

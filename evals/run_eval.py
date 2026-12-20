@@ -280,7 +280,7 @@ def run_self_consistency(engine: ReasoningEngine, item: dict, dataset: str, n: i
         )
 
 
-def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, effort: str) -> EvalResult:
+def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, effort: str, mode: str = "single_pass") -> EvalResult:
     """Run one item through the engine and verify with the external verifier.
 
     Runs at temperature=0 so identical configs produce near-identical results;
@@ -289,7 +289,7 @@ def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, eff
     question = _effective_question(item, dataset)
     start_time = time.time()
     try:
-        result = engine.reason(question, effort=effort, provider="auto", temperature=0.0)
+        result = engine.reason(question, effort=effort, provider="auto", temperature=0.0, mode=mode)
         latency_ms = (time.time() - start_time) * 1000
         actual = result.answer
 
@@ -328,8 +328,8 @@ def run_single_pass(engine: ReasoningEngine, item: dict, dataset: str) -> EvalRe
 
 
 def run_pipeline(engine: ReasoningEngine, item: dict, dataset: str, effort: str) -> EvalResult:
-    """Run pipeline with specified effort level."""
-    return _run_one(engine, item, dataset, f"pipeline@{effort}", effort)
+    """Run pipeline with specified effort level (mode=explain)."""
+    return _run_one(engine, item, dataset, f"explain@{effort}", effort, mode="explain")
 
 
 # ---------------------------------------------------------------------------

@@ -33,24 +33,19 @@ The 5-gate pipeline (SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT) is imp
 - **report** — Final answer grounded in verified analysis
 - For `xhigh`/`max`: `attack`→`verify` repeats twice for deeper self-correction
 
-### 2.2 Reasoning Effort Levels — 🟡 Partial
+### 2.2 Execution Modes (Unified `mode` Parameter) — 🟡 Partial
 
-| Effort | Gates | Best For | Notes |
-|--------|-------|----------|-------|
-| none | report | Instant answer | **Default config** — clean single-pass, ~2s/item |
-| low | scope → report | Quick check | Scope gate hurts accuracy |
-| medium | scope → evidence → verify → report | Balanced | Matches single-pass, 5-12x slower |
-| high | scope → evidence → attack → verify → report | Deep analysis | Attack gate hurts, 10-70x slower |
-| xhigh | + attack → verify repeat | Complex | Not tested on 4B |
-| max | + attack → verify repeat | Maximum depth | Not tested on 4B |
-| single_pass | report | **Default path** | Clean single pass; identical to effort="none" |
-| thinking | model's own | Real thinking | LM Studio reasoning_effort passthrough; not yet tested |
+Top-level `mode` and `effort` are collapsed into a single `mode` parameter to eliminate invalid state combinations. `effort` is scoped strictly to `mode="explain"` and rejected with a validation error on any other mode.
 
-**Gate ablation findings (4B, 3 items/dataset — 12 items total, smaller than noise):**
-- Report-only / single-pass is the baseline; gates add latency without measured accuracy gain
-- Individual gate percentages (−33pp scope, −8pp attack) are retired: 12 items is too few to rank gates
+| Mode | Behavior | Best For | Status & Notes |
+|------|----------|----------|----------------|
+| **`single_pass`** (default) | Clean single model call (`effort="none"`) | Routine queries, tool-assisted math, RAG lookups | **Default path** (~2.6s/item). Replaces `none` and `native_thinking`. |
+| **`thinking`** | Single call passing `reasoning_effort` to LM Studio | Multi-step logic & troubleshooting | Wired; requires `test_thinking_mode_smoke.py` to verify `reasoning_tokens > 0` before benchmarking. |
+| **`explain`** | Multi-gate audit pipeline (`SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT`) | Explicit audit trails (`/reason --explain`) | Accepts optional `effort` (`low`, `medium`, `high`). Individual gate ablation percentages from earlier 12-item runs are retired (smaller than run-to-run noise). |
 
-> `single_pass` replaced `native_thinking` as the default name. `run_single_pass` and `run_baseline_plain` were byte-for-byte identical (`engine.reason(issue, effort="none")`); `run_native_thinking` was deleted as a duplicate. There is **no thinking-mode code path** anywhere — `single_pass` is a clean single model call, not the model's native thinking mode. Real thinking mode (`mode="thinking"`) is wired as a separate config option but not yet tested; see §6 item 6.
+> **Path marker:** Every response stamps `engine=reasoning mode=<mode> model=<model_id> temp=<temp>` so routing and execution paths are auditable directly in Hermes replies.
+
+> `single_pass` replaced `native_thinking` as the default name. `run_single_pass` and `run_baseline_plain` were byte-for-byte identical (`engine.reason(issue, effort="none")`); `run_native_thinking` was deleted as a duplicate. There is **no thinking-mode code path** anywhere — `single_pass` is a clean single model call, not the model's native thinking mode. Real thinking mode (`mode="thinking"`) is wired as a separate option (verified by `test_thinking_mode_smoke.py`).
 
 ### 2.3 Adaptive Thinking Patterns — ✅ Done
 
@@ -147,35 +142,53 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 > `/health` reports **superbrain's** own status and version. It does **not** verify that Hermes is routing through the reasoning plugin. That Hermes-side check is tracked in the v1.0 release gate (§9).
 
-### 2.12 Computer Use — 🟡 Partial (EXPERIMENTAL, off by default)
+### 2.12 Fiber Toolkit — ⏳ Planned (new in v1.0 plan)
+
+Deterministic optical/PON/DWDM calculators in `superbrain/fiber_toolkit.py`, callable via tool use from `mode="single_pass"`. All defaults are typical planning figures — override with your own cable datasheets before production.
+
+| Tool | Formula | Typical defaults |
+|------|---------|------------------|
+| `link_loss_budget` | length × atten + splices × splice + connectors × connector + splitter | SMF 0.35 dB/km @1310, 0.25 dB/km @1550; splice 0.1 dB; connector 0.4 dB |
+| `power_margin` | (Tx − Rx) − total loss − safety margin | Safety margin 3 dB |
+| `max_reach_km` | max length meeting margin with fixed splices/connectors | — |
+| `otdr_distance_m` | c × round-trip / (2 × group index) | Group index 1.468 |
+| `otdr_resolution_m` | c × pulse width / (2 × group index) | 10 ns → ~1 m |
+| `bidirectional_splice_loss_db` | (A→B + B→A) ÷ 2 | Explains OTDR "gainers" |
+| `splitter_loss_db` | 10 × log10(N) + excess | 1:32 ≈ 16.6 dB real |
+| `dbm_to_mw` / `mw_to_dbm` | dBm = 10 × log10(mW) | — |
+| `total_dispersion_ps` | D × L × Δλ | — |
+
+Each function validates arguments and raises `ValueError` on bad input, so the reasoning loop can reject and re-ask once. Unit tests: `tests/test_fiber_toolkit.py`.
+
+### 2.13 Computer Use — 🟡 Partial (EXPERIMENTAL, off by default)
 
 - Browser automation (Playwright, lazy import), file system access with path-traversal guards, terminal control with blocked patterns + approval callback
 - **All subsystems default to off** (`file_enabled=False`, `terminal_enabled=False`, `browser_enabled=False`). Enable explicitly per subsystem.
 - **EXPERIMENTAL:** Blocklist-based terminal control can be bypassed on Windows (symlinks, junctions, UNC, 8.3 names, PowerShell, `cmd /c`). Enable only with allowlist + container + per-command human approval.
 - 32 unit tests; all fail-closed
 
-### 2.13 Plugin Registry — ⏳ Deferred to v1.1 (EXPERIMENTAL, local-only)
+### 2.14 Plugin Registry — ⏳ Deferred to v1.1 (EXPERIMENTAL, local-only)
 
 - Third-party reasoning engine plugin registry with discovery, install, load/unload, compatibility checks, sandbox levels, stats
 - **Plugins load in-process via `importlib`.** A loaded plugin can do anything the host process can — this bypasses your container sandbox entirely. **Defer the registry to v1.1**; route plugins through a subprocess/RPC boundary inside the existing sandbox, or drop remote install/discovery entirely.
 - Until v1.1: limit to trusted local plugins you have reviewed; do not add remote install or discovery.
 - 20 unit tests
 
-### 2.14 Paid Tier — ⏳ Revisit for v1.0 (MIT vs DRM tension)
+### 2.15 Paid Tier — ⏳ Revisit for v1.0 (MIT vs DRM tension)
 
 - Fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (**Fernet** from `cryptography` package — optional dependency; **fails closed** without it unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` is set), HTTP validation server on port 5543
 - 17 unit tests
 - **MIT license + client-side DRM is a contradiction.** Open-source users can legally strip the Fernet check in seconds, adding code complexity without real protection. Recommended path: separate the open-core local engine (MIT, no client-side DRM) from a proprietary cloud/enterprise repo for hosted deployment features, or remove client-side DRM entirely. Until a decision is made, the check remains but is documented as a known MIT/DRM conflict.
 - Pricing: superbrain + LM Studio/Ollama = **FREE forever locally**. Licensing applies to hosted/cloud deployment features only.
 
-### 2.15 Speculative Decoding (KV Cache Manager + Draft-Verify) — 🟡 Partial (EXPERIMENTAL)
+### 2.16 Speculative Decoding (KV Cache Manager + Draft-Verify) — 🟡 Partial (EXPERIMENTAL)
 
 - `superbrain/kv_cache_manager.py` — gate-prefix tracking metadata across the 5 reasoning gates (hit/miss stats, token budget, TTL expiry, LRU eviction). Pure-Python metadata tracking (no torch) — records which gate prefixes were seen, not actual KV tensor sharing.
 - `superbrain/speculative_decoding.py` — SpeculativeDecoder — draft at low effort, verify at high effort, acceptance-rate tracking with rolling EMA, automatic fallback to verify-only when acceptance drops below threshold
 - **Hardware note:** on a single 8 GB GPU, a second draft model cannot be staged. Draft and verify run on the same model via the same HTTP API, so there is no KV-cache speedup — drafting costs roughly the same as verifying. Measure latency with speculation on vs off before keeping; remove if it does not reduce wall-clock time. LM Studio's own speculative decoding with a tiny draft model is the alternative if VRAM allows.
 - **EXPERIMENTAL:** off by default. Enable only after measuring latency improvement.
 
-### 2.16 Constitutional Safety Filter — ⏳ Deferred to v1.1 (EXPERIMENTAL)
+### 2.17 Constitutional Safety Filter — ⏳ Deferred to v1.1 (EXPERIMENTAL)
 
 - `superbrain/constitution.py` — fail-checked before answers leave the engine
 - 5 default principles (harmful content, dangerous medical advice, PII, hate/harassment, self-harm)

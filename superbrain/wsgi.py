@@ -591,7 +591,8 @@ class SuperbrainApp:
         if not issue:
             return "400 Bad Request", _json.dumps({"error": "issue required"}).encode("utf-8")
 
-        effort = body.get("effort", "medium")
+        effort = body.get("effort", "none")
+        mode = body.get("mode", "single_pass")
         model = body.get("model") or _os.getenv("HERMES_SUPERBRAIN_MODEL") or None
         cloud_api_key = body.get("cloud_api_key") or _os.getenv("CLOUD_API_KEY", "")
         provider = body.get("provider") or "auto"
@@ -612,16 +613,22 @@ class SuperbrainApp:
             }.get(provider, "gpt-4o-mini")
 
         try:
-            result = self.reasoning.reason(
-                issue,
-                effort=effort,
+            # effort is scoped strictly to mode="explain"; force "none" otherwise
+            reason_kwargs = dict(
+                issue=issue,
                 model=model,
                 cloud_api_key=cloud_api_key,
                 provider=provider,
                 tools=tools,
                 token_budget_total=token_budget_total,
                 planner_mode=planner_mode,
+                mode=mode,
             )
+            if mode == "explain":
+                reason_kwargs["effort"] = effort
+            else:
+                reason_kwargs["effort"] = "none"
+            result = self.reasoning.reason(**reason_kwargs)
         except Exception as exc:  # fail closed
             logger.error("reasoning engine failed", extra={"request_id": rid, "error": str(exc)})
             return "500 Internal Server Error", _json.dumps({"error": "reasoning_error", "message": str(exc)}).encode("utf-8")
@@ -690,7 +697,8 @@ class SuperbrainApp:
         if not issue:
             return "400 Bad Request", _json.dumps({"error": "issue required"}).encode("utf-8")
 
-        effort = body.get("effort", "high")
+        effort = body.get("effort", "none")
+        mode = body.get("mode", "single_pass")
         n_agents = int(body.get("n_agents", 3))
         model = body.get("model") or _os.getenv("HERMES_SUPERBRAIN_MODEL") or None
         cloud_api_key = body.get("cloud_api_key") or _os.getenv("CLOUD_API_KEY", "")
@@ -700,6 +708,7 @@ class SuperbrainApp:
             debate_result = self.debate_orchestrator.debate(
                 issue=issue,
                 effort=effort,
+                mode=mode,
                 provider=provider,
                 model=model,
                 cloud_api_key=cloud_api_key,
