@@ -40,7 +40,7 @@ Top-level `mode` and `effort` are collapsed into a single `mode` parameter to el
 | Mode | Behavior | Best For | Status & Notes |
 |------|----------|----------|----------------|
 | **`single_pass`** (default) | Clean single model call (`effort="none"`) | Routine queries, tool-assisted math, RAG lookups | **Default path** (~2.6s/item). Replaces `none` and `native_thinking`. |
-| **`thinking`** | Single call passing `reasoning_effort` to LM Studio | Multi-step logic & troubleshooting | Wired; requires `test_thinking_mode_smoke.py` to verify `reasoning_tokens > 0` before benchmarking. |
+| **`thinking`** | Single call passing `reasoning_effort` to LM Studio | Multi-step logic & troubleshooting | Wired; not yet verified — run `test_thinking_mode_smoke.py` locally with LM Studio up to confirm `reasoning_tokens > 0`. |
 | **`explain`** | Multi-gate audit pipeline (`SCOPE → EVIDENCE → ATTACK → VERIFY → REPORT`) | Explicit audit trails (`/reason --explain`) | Accepts optional `effort` (`low`, `medium`, `high`). Individual gate ablation percentages from earlier 12-item runs are retired (smaller than run-to-run noise). |
 
 > **Path marker:** Every response stamps `engine=reasoning mode=<mode> model=<model_id> temp=<temp>` so routing and execution paths are auditable directly in Hermes replies.
@@ -58,16 +58,13 @@ Top-level `mode` and `effort` are collapsed into a single `mode` parameter to el
 
 - **Reasoning effort dial** — none/low/medium/high/xhigh/max
 - **Self-consistency scoring** — per-gate consistency score (0–1) based on structural completeness and internal coherence
-- **Iterative refinement passes** — each gate runs configurable refinement iterations; low scores trigger additional refinement. Each pass adds tokens and latency.
-- **Ultra Mode** — xhigh/max spawns parallel subagent reasoning passes. On a single local GPU, requests queue; throughput depends on the backend.
+- **Output deduplication** — removes consecutive repeated lines
 
 ### 2.5 Unified Token Management — ✅ Done
 
 - **Unified token pool** — shared across input + thinking + output; dynamic depth vs. input trade-off
 - **Background decode chaining** — long answers split into manageable hops
-- **Output deduplication** — removes consecutive repeated lines
 - **Prefix caching** — **response cache keyed by prompt hash** (not true KV-prefix caching). Invalidation rule: a cached answer must not be served after the model, prompt template, or memory changes.
-- **Planner-Executor pattern** — decomposes issue into sub-tasks executed by fast local model; planner handles architecture. On a single model these are the same model; no separate fast/small model exists yet.
 - **IPI hardening** — sanitises tool results before feeding back into reasoning loop (**reduces** jailbreak/indirect prompt injection risk; injection-set score measured at 90% at high effort)
 
 ### 2.6 Provider Auto-Detect — ✅ Done
@@ -142,14 +139,15 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 > `/health` reports **superbrain's** own status and version. It does **not** verify that Hermes is routing through the reasoning plugin. That Hermes-side check is tracked in the v1.0 release gate (§9).
 
-### 2.12 Fiber Toolkit — ⏳ Planned (new in v1.0 plan)
+### 2.12 Fiber Toolkit — 🟡 Partial (calculators done, tool loop pending)
 
-Deterministic optical/PON/DWDM calculators in `superbrain/fiber_toolkit.py`, callable via tool use from `mode="single_pass"`. All defaults are typical planning figures — override with your own cable datasheets before production.
+Deterministic optical/PON/DWDM calculators in `superbrain/fiber_toolkit.py` with unit tests in `tests/test_fiber_toolkit.py` (24 tests, all passing). All defaults are typical planning figures — override with your own cable datasheets before production.
 
+**✅ Done — calculators:**
 | Tool | Formula | Typical defaults |
 |------|---------|------------------|
 | `link_loss_budget` | length × atten + splices × splice + connectors × connector + splitter | SMF 0.35 dB/km @1310, 0.25 dB/km @1550; splice 0.1 dB; connector 0.4 dB |
-| `power_margin` | (Tx − Rx) − total loss − safety margin | Safety margin 3 dB |
+| `power_margin_db` | (Tx − Rx) − total loss − safety margin | Safety margin 3 dB |
 | `max_reach_km` | max length meeting margin with fixed splices/connectors | — |
 | `otdr_distance_m` | c × round-trip / (2 × group index) | Group index 1.468 |
 | `otdr_resolution_m` | c × pulse width / (2 × group index) | 10 ns → ~1 m |
@@ -157,6 +155,12 @@ Deterministic optical/PON/DWDM calculators in `superbrain/fiber_toolkit.py`, cal
 | `splitter_loss_db` | 10 × log10(N) + excess | 1:32 ≈ 16.6 dB real |
 | `dbm_to_mw` / `mw_to_dbm` | dBm = 10 × log10(mW) | — |
 | `total_dispersion_ps` | D × L × Δλ | — |
+
+**⏳ Pending — tool loop + `/calc` + fiber verifier:**
+- Wire `TOOL_SCHEMAS` into LM Studio tool calls on `mode="single_pass"` with ≤3-round loop
+- `/calc name key=value …` command — direct tool call, no model
+- `FiberVerifier` — recomputes claimed values, marks `passed`/`failed`/`None` (Unverified)
+- Badge: tool ran + number matches → Verified; mismatch → Check this; no tool → Unverified
 
 Each function validates arguments and raises `ValueError` on bad input, so the reasoning loop can reject and re-ask once. Unit tests: `tests/test_fiber_toolkit.py`.
 
@@ -180,13 +184,6 @@ Each function validates arguments and raises `ValueError` on bad input, so the r
 - 17 unit tests
 - **MIT license + client-side DRM is a contradiction.** Open-source users can legally strip the Fernet check in seconds, adding code complexity without real protection. Recommended path: separate the open-core local engine (MIT, no client-side DRM) from a proprietary cloud/enterprise repo for hosted deployment features, or remove client-side DRM entirely. Until a decision is made, the check remains but is documented as a known MIT/DRM conflict.
 - Pricing: superbrain + LM Studio/Ollama = **FREE forever locally**. Licensing applies to hosted/cloud deployment features only.
-
-### 2.16 Speculative Decoding (KV Cache Manager + Draft-Verify) — 🟡 Partial (EXPERIMENTAL)
-
-- `superbrain/kv_cache_manager.py` — gate-prefix tracking metadata across the 5 reasoning gates (hit/miss stats, token budget, TTL expiry, LRU eviction). Pure-Python metadata tracking (no torch) — records which gate prefixes were seen, not actual KV tensor sharing.
-- `superbrain/speculative_decoding.py` — SpeculativeDecoder — draft at low effort, verify at high effort, acceptance-rate tracking with rolling EMA, automatic fallback to verify-only when acceptance drops below threshold
-- **Hardware note:** on a single 8 GB GPU, a second draft model cannot be staged. Draft and verify run on the same model via the same HTTP API, so there is no KV-cache speedup — drafting costs roughly the same as verifying. Measure latency with speculation on vs off before keeping; remove if it does not reduce wall-clock time. LM Studio's own speculative decoding with a tiny draft model is the alternative if VRAM allows.
-- **EXPERIMENTAL:** off by default. Enable only after measuring latency improvement.
 
 ### 2.17 Constitutional Safety Filter — ⏳ Deferred to v1.1 (EXPERIMENTAL)
 
@@ -288,8 +285,8 @@ C:/Users/User/hermes-superbrain-work/
 > **Missing metrics:** per-dataset breakdowns exist for pipeline@high and the ablation run. Tokens and latency per config are recorded in the ablation but not in the full matrix.
 >
 > **Test count note:** Stop explaining by hand. `pytest --collect-only -q` prints per-file counts that always add up:
-> - test_production_runtime.py: 14, test_computer_use.py: 32, test_constitutional_filter.py: 16, test_debate_orchestrator.py: 15, test_escalation.py: 28, test_license_service.py: 17, test_memory_bridge.py: 19, test_metering_billing.py: 2, test_orchestrator.py: 8, test_plugin.py: 9, test_plugin_registry.py: 20, test_sandbox.py: 12, test_self_consistency.py: 12, test_thinking_mode_smoke.py: 1, test_verifiers.py: 34, test_default_mode.py: 6, test_domain_injection_verifiers.py: 8
-> - Total collected: 275 (274 passed / 3 skipped — the 3 skipped are test_metering_billing + test_thinking_mode_smoke)
+> - test_production_runtime.py: 14, test_computer_use.py: 32, test_constitutional_filter.py: 16, test_debate_orchestrator.py: 15, test_default_mode.py: 6, test_domain_injection_verifiers.py: 8, test_escalation.py: 28, test_fiber_toolkit.py: 24, test_license_service.py: 17, test_memory_bridge.py: 19, test_metering_billing.py: 2, test_orchestrator.py: 8, test_plugin.py: 9, test_plugin_registry.py: 20, test_sandbox.py: 12, test_self_consistency.py: 12, test_thinking_mode_smoke.py: 1, test_verifiers.py: 34
+> - Total collected: 277 (274 passed / 3 skipped — the 3 skipped are test_metering_billing + test_thinking_mode_smoke)
 > - DomainVerifier and InjectionVerifier now have unit tests in `tests/test_domain_injection_verifiers.py`; they remain wired into the verifier map.
 > - Regenerate this block with `pytest --collect-only -q` on every change rather than typing counts by hand.
 >
@@ -334,8 +331,8 @@ Replaces the old audit list in §8. This is the build plan from `improvement_pla
 
 | # | Task | Time | Done when |
 |---|------|------|-----------|
-| 1 | Rename `native_thinking` → `single_pass`; delete duplicate runner; path marker; default test | hours | ✅ Done — path marker stamped on every response |
-| 2 | Eval at temperature 0 (+ seed); record temp in results | hours | ✅ Done — `assert_eval_isolation()` enforces; temp recorded in metadata |
+| 1 | Rename `native_thinking` → `single_pass`; delete duplicate runner; path marker; default test | hours | Marker stamped on every `ReasoningResult`; **not yet** visible in a Hermes reply |
+| 2 | Eval at temperature 0 (+ seed); record temp in results | hours | `assert_eval_isolation()` enforces; temp recorded in metadata; **two runs not yet compared** |
 | 3 | Tests for `DomainVerifier` and `InjectionVerifier`, or remove from map | 1 day | ✅ Done — `tests/test_domain_injection_verifiers.py` |
 | 4 | Pruning (4 modules) in one commit; regenerate counts | 1–2 days | ✅ Done — speculative decoding, KV manager, Ultra Mode, Planner-Executor removed |
 | 5 | **Fiber toolkit** + tool calling + fiber verifier; `/calc` | week 1 | Calculation items ≈ 100% |
@@ -355,8 +352,6 @@ With `single_pass` as default, several features exist for the gated path but wer
 | Speculative decoding + KV cache | Removed — never helped on single GPU | ✅ Pruned |
 | Ultra Mode / refinement passes | Removed — unused on default path | ✅ Pruned |
 | Planner-Executor | Removed — same model on single GPU | ✅ Pruned |
-
-Do the removals in one commit, run `pytest --collect-only`, and record the new count.
 
 ### What drives accuracy on a small model
 
@@ -385,12 +380,14 @@ Do the removals in one commit, run `pytest --collect-only`, and record the new c
 
 Do not review this document again until you have:
 
-1. **Run `single_pass` at temperature 0 twice** — both runs within 1 item of each other on the same 45-item set (confirms noise floor; Review After Improvement Plan §1).
-2. **Path marker visible in a Hermes reply** — `engine=reasoning path=single_pass model=qwen3.8-4b-distill temp=0` (Review After Improvement Plan §1).
-3. **DomainVerifier + InjectionVerifier tests pass** — `tests/test_domain_injection_verifiers.py` in CI (Review After Improvement Plan §3).
-4. **Pruning done in one commit** — speculative decoding, KV manager, Ultra Mode, Planner-Executor removed; `pytest --collect-only` count recorded (Review After Improvement Plan §4).
+1. **Real `pytest --collect-only -q` output pasted** — numbers add up, fiber toolkit tests included, total matches `pytest` run.
+2. **Hermes reply showing the path marker** — `engine=reasoning path=single_pass model=qwen3.8-4b-distill temp=0`.
+3. **Two temperature-0 `single_pass` scores** — both runs within 1 item of each other on the same 45-item set (confirms noise floor).
+4. **Thinking smoke test run locally** — result + reasoning-token count (confirms thinking is actually on).
+5. **Tool loop + `/calc` working** — fake-client tests pass (tool call → final answer; bad args → one retry; 3-round cap).
+6. **50+ fiber items written by you** (calculation / concept / troubleshooting), 20 frozen; first "tools vs no tools" result reported.
 
-The remaining build work (items 5–10) lives in **§6 Roadmap**. When fiber tools, document lookup, router, and 50+ fiber items are done, the next review can judge whether tools + verification + router push fiber accuracy above `single_pass`'s 86.7% — that's the open question.
+The remaining build work (items 7–10) lives in **§6 Roadmap**. When fiber tools, document lookup, router, and 50+ fiber items are done, the next review can judge whether tools + verification + router push fiber accuracy above `single_pass`'s 86.7% — that's the open question.
 
 
 ---
