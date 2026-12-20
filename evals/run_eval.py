@@ -17,11 +17,12 @@ Every result file records: model_id, quantisation, harness_commit,
 eval config, dataset split (dev/frozen), timestamp.
 
 Usage:
-    python evals/run_eval.py --config baseline_plain
+    python evals/run_eval.py --config single_pass
     python evals/run_eval.py --config pipeline@high
-    python evals/run_eval.py --config native_thinking
-    python evals/run_eval.py --compare pipeline@high baseline_plain
+    python evals/run_eval.py --compare pipeline@high single_pass
     python evals/run_eval.py --all  # run all configs
+
+All evals run at temperature=0; temperature is recorded in each result file.
 """
 
 from __future__ import annotations
@@ -280,11 +281,15 @@ def run_self_consistency(engine: ReasoningEngine, item: dict, dataset: str, n: i
 
 
 def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, effort: str) -> EvalResult:
-    """Run one item through the engine and verify with the external verifier."""
+    """Run one item through the engine and verify with the external verifier.
+
+    Runs at temperature=0 so identical configs produce near-identical results;
+    any real difference between configs is signal, not noise.
+    """
     question = _effective_question(item, dataset)
     start_time = time.time()
     try:
-        result = engine.reason(question, effort=effort, provider="auto")
+        result = engine.reason(question, effort=effort, provider="auto", temperature=0.0)
         latency_ms = (time.time() - start_time) * 1000
         actual = result.answer
 
@@ -317,14 +322,9 @@ def _run_one(engine: ReasoningEngine, item: dict, dataset: str, config: str, eff
         )
 
 
-def run_baseline_plain(engine: ReasoningEngine, item: dict, dataset: str) -> EvalResult:
-    """Run baseline plain (single call, no pipeline)."""
-    return _run_one(engine, item, dataset, "baseline_plain", "none")
-
-
-def run_native_thinking(engine: ReasoningEngine, item: dict, dataset: str) -> EvalResult:
-    """Run native thinking baseline (model's own thinking mode, effort=none to bypass pipeline)."""
-    return _run_one(engine, item, dataset, "native_thinking", "none")
+def run_single_pass(engine: ReasoningEngine, item: dict, dataset: str) -> EvalResult:
+    """Run single_pass (single call, no pipeline)."""
+    return _run_one(engine, item, dataset, "single_pass", "none")
 
 
 def run_pipeline(engine: ReasoningEngine, item: dict, dataset: str, effort: str) -> EvalResult:
@@ -437,10 +437,8 @@ def run_eval(
             if item["id"] in completed_ids:
                 continue
 
-            if config == "baseline_plain":
-                result = run_baseline_plain(engine, item, dataset_name)
-            elif config == "native_thinking":
-                result = run_native_thinking(engine, item, dataset_name)
+            if config == "single_pass":
+                result = run_single_pass(engine, item, dataset_name)
             elif config.startswith("pipeline@"):
                 effort = config.split("@")[1]
                 result = run_pipeline(engine, item, dataset_name, effort)
@@ -476,6 +474,7 @@ def save_results(
     model_id: str | None = None,
     quantisation: str | None = None,
     harness_commit: str | None = None,
+    temperature: float = 0.0,
     append: bool = False,
     path: str | None = None,
 ) -> str:
@@ -500,6 +499,7 @@ def save_results(
         "model_id": model_id,
         "quantisation": quantisation,
         "harness_commit": harness_commit,
+        "temperature": temperature,
         "eval_isolation": {
             "memory_isolated": os.environ.get("SUPERBRAIN_EVAL_ISOLATE_MEMORY", "0") == "1",
             "cache_disabled": os.environ.get("NEON_EVAL_MODE", "0") == "1",
@@ -611,8 +611,7 @@ def main() -> None:
 
     if args.all:
         configs = [
-            "baseline_plain",
-            "native_thinking",
+            "single_pass",
             "pipeline@low",
             "pipeline@medium",
             "pipeline@high",
@@ -635,10 +634,8 @@ def main() -> None:
         print("PAIRED COMPARISONS (McNemar)")
         print(f"{'='*60}")
         pairs = [
-            ("pipeline@high", "baseline_plain"),
-            ("pipeline@high", "native_thinking"),
-            ("self_consistency@5", "baseline_plain"),
-            ("self_consistency@5", "native_thinking"),
+            ("pipeline@high", "single_pass"),
+            ("self_consistency@5", "single_pass"),
         ]
         for a_name, b_name in pairs:
             if a_name in all_results and b_name in all_results:

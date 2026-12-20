@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Hybrid AI Load Balancer Contributors
 # SPDX-License-Identifier: MIT
-"""Tests for the explicit default mode + engine/path marker (Review #10 items 0-1).
+"""Tests for the explicit default mode + engine/path marker (Review After Improvement Plan).
 
 Pure-Python — no model, no LM Studio. Uses the offline engine so the suite runs
 on any machine. The `path` field is stamped before any model call, so it is set
@@ -17,11 +17,11 @@ def _offline_engine() -> ReasoningEngine:
     return eng
 
 
-def test_default_mode_is_native_thinking():
-    """reason() with no arguments uses mode="native_thinking" and stamps path."""
+def test_default_mode_is_single_pass():
+    """reason() with no arguments uses mode="single_pass" and stamps path."""
     eng = _offline_engine()
     result = eng.reason("What is 2 + 2?")
-    assert result.path == "native_thinking", f"expected path='native_thinking', got {result.path!r}"
+    assert result.path == "single_pass", f"expected path='single_pass', got {result.path!r}"
     assert result.effort == "none", f"expected effort='none', got {result.effort!r}"
 
 

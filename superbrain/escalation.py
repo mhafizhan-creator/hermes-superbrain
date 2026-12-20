@@ -248,7 +248,7 @@ class EscalationRouter:
                 # Cloud pass: single reason() call, cloud key read from env inside engine
                 cloud = self.engine.reason(
                     issue,
-                    mode="native_thinking",
+                    mode="single_pass",
                     effort=effort,
                     model=model,
                     cloud_api_key=None,

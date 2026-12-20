@@ -528,7 +528,7 @@ class ReasoningEngine:
                 # Keyword call: mode + effort are distinct now; don't pass positionally.
                 r = self.reason(
                     issue,
-                    mode="native_thinking",
+                    mode="single_pass",
                     effort=effort,
                     model=model,
                     cloud_api_key=cloud_api_key,
@@ -616,7 +616,7 @@ class ReasoningEngine:
     def reason(
         self,
         issue: str,
-        mode: str = "native_thinking",
+        mode: str = "single_pass",
         effort: str = "none",
         model: str | None = None,
         cloud_api_key: str | None = None,
@@ -636,7 +636,7 @@ class ReasoningEngine:
         hardening, lean token calibration, and implicit prefix caching.
 
         *mode* names the engine/path taken and is stamped on the result as `path`.
-        `"native_thinking"` (default) = clean single-pass, effort="none".
+        `"single_pass"` (default) = clean single-pass, effort="none".
         `"pipeline@<effort>"` = gated pipeline. `"thinking"` = model's real thinking
         mode (passes reasoning_effort to LM Studio; needs a thinking-capable model).
         Set provider="auto" to auto-detect which AI is available (local preferred,
@@ -668,8 +668,8 @@ class ReasoningEngine:
         path = mode
         if mode.startswith("pipeline@"):
             path = mode
-        elif mode == "native_thinking":
-            path = "native_thinking"
+        elif mode == "single_pass":
+            path = "single_pass"
         elif mode == "thinking":
             path = "thinking"
         else:
