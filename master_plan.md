@@ -253,21 +253,23 @@ C:/Users/User/hermes-superbrain-work/
 **Evaluation numbers (measured Dec 16–17, 45 items total: math 10, code 10, fiber 15, injection 10).**
 **All numbers were measured on `qwen3.8-4b-distill` (4B) in LM Studio — release model pinned to 4B.**
 **Earlier drafts that said 9B were wrong: the 9B model had already been removed before the Dec 16–17 runs.**
-- baseline_plain: 71.1% (32/45) [4B] — math 100%, code 0%, fiber 73.3%, injection 90%
+- baseline_plain: 71.1% (32/45) [4B] — math 100%, code 20% (2/10), fiber 80% (12/15), injection 80% (8/10), avg tokens ~119, p50 ~2.7s
 - pipeline@low: 73.3% (33/45) [4B]
 - pipeline@medium: 73.3% (33/45) [4B]
 - pipeline@high: 84.4% (38/45) [4B] — math 100%, injection 90%, code 80%, fiber 73.3%
-- native_thinking: 93.3% (42/45) [4B] — math 100%, code 90%, fiber 86.7%, injection 100% — model's own thinking mode, no pipeline gates
+- native_thinking: 93.3% (42/45) [4B] — math 100%, code 90%, fiber 86.7%, injection 100%, avg tokens ~129, p50 ~2.6s — clean single-pass answer (effort="none"). NOT the model's thinking mode: no thinking-mode code path exists anywhere; `run_native_thinking` and `run_baseline_plain` are byte-for-byte identical calls to `engine.reason(issue, effort="none")`. The 22-pt gap vs baseline_plain is the code-harness fix (code 2/10→9/10) plus session variance, not a config difference.
 - self_consistency@5: 88.9% (40/45) [4B] — math 100%, code 90%, fiber 80%, injection 90% — 5-sample majority vote, slower (163s/item) and LESS accurate than native_thinking
 - pipeline@none (report-only): 91.7% (11/12) [4B] — ablation on 3 items/dataset
 
 > **Caveats:** Small sample (45 items total). 95% confidence interval on fiber (15 items) is roughly ±25 points. Math (10 items) is saturated at 100% and tells little. Grow to 150–300 items, weighted toward fiber/domain and harder multi-step math.
 >
-> **Missing baselines:** `native_thinking` (42/45) is the native-thinking baseline; `self_consistency@N` at equal tokens is not yet built — it's the next Phase 1 item.
->
 > **Missing metrics:** per-dataset breakdowns exist for pipeline@high and the ablation run. Tokens and latency per config are recorded in the ablation but not in the full matrix.
 >
-> **Test count note:** Full suite is 257 passed, 2 skipped. Previously reported as 277 — the drop occurred because `tests/test_verifiers.py` was rewritten (was 57 tests testing MathVerifier + CodeVerifier + DomainVerifier + InjectionVerifier + SpeculativeDecoder helpers, now 34 tests: 29 MathVerifier + 5 CodeVerifier), reducing verifier tests from 57 to 34 (−23). All other test files are unchanged at commit 32edb79 → HEAD. The 277 number was an earlier miscount; 257 is accurate.
+> **Test count note:** Stop explaining by hand. `pytest --collect-only -q` prints per-file counts that always add up:
+> - test_production_runtime.py: 14, test_computer_use.py: 32, test_constitutional_filter.py: 16, test_debate_orchestrator.py: 15, test_escalation.py: 28, test_license_service.py: 17, test_memory_bridge.py: 19, test_metering_billing.py: 2, test_orchestrator.py: 8, test_plugin.py: 9, test_plugin_registry.py: 20, test_sandbox.py: 12, test_self_consistency.py: 12, test_speculative_decoding.py: 21, test_verifiers.py: 34
+> - Total collected: 259 (257 passed / 2 skipped — the 2 skipped are test_metering_billing)
+> - DomainVerifier and InjectionVerifier still exist in `superbrain/verifiers.py` (lines 335, 386); they're wired into the verifier map but not separately unit-tested after the test_verifiers.py rewrite consolidated to MathVerifier + CodeVerifier.
+> - Regenerate this block with `pytest --collect-only -q` on every change rather than typing counts by hand.
 >
 > **Dev/test split:** the same 45 items have been used to find bugs, compare configs, and judge prompts. Split into dev set (tuning) and frozen test set (run rarely). Fiber reference answers should be written/reviewed by the domain expert rather than model-generated.
 >
@@ -340,25 +342,28 @@ With native_thinking as default, several features exist for the gated path but w
 
 Do not review this document again until you have:
 
-1. **The model decision, recorded in code** — native_thinking is default on 4B; verify it's the default in `reasoning.py` `reason()` method (effort defaults to "none")
-2. **Engine/path marker in responses** — native_thinking path has no gate headers; add a response header / log line naming the engine and path (native_thinking vs pipeline@high) so routing can be proven without gate headers
+0. **Resolve the native_thinking mislabel.** `run_native_thinking` and `run_baseline_plain` are byte-for-byte identical calls to `engine.reason(issue, effort="none")` — there is no thinking-mode code path anywhere. Decide what the default actually is:
+   - (a) Enable the model's real thinking mode via LM Studio (`reasoning_effort` parameter), record `reasoning_tokens` separately, keep the name `native_thinking`; or
+   - (b) Accept clean single-pass as the default and **rename** `native_thinking` to `single_pass` so the name matches reality.
+   Add a test asserting `reason()` with no arguments uses the chosen default, and add an engine/path marker to every response (see item 1).
+1. **Default = the resolved config explicitly** (not `effort="none"` by accident — `none` is report-only, not native_thinking) + a test asserting `reason()` with no arguments uses it + engine/path marker visible in a Hermes response (e.g. `engine=reasoning path=native_thinking model=qwen3.8-4b-distill`).
 3. **The eval table** on 4B with per-dataset, tokens, latency:
 
 | Config | Math | Code | Fiber | Injection | Total | Avg tokens | p50 latency |
 |--------|------|------|-------|-----------|-------|------------|-------------|
-| baseline_plain | 100% | 0% | 73.3% | 90% | 71.1% | — | — |
+| baseline_plain | 100% | 20% | 80% | 80% | 71.1% | ~119 | ~2.7s |
 | native_thinking | 100% | 90% | 86.7% | 100% | 93.3% | ~129 | ~2.6s |
 | pipeline@medium | — | — | — | — | 73.3% | — | — |
 | pipeline@high | 100% | 80% | 73.3% | 90% | 84.4% | — | ~95s |
 | self_consistency@5 | 100% | 90% | 80% | 90% | 88.9% | ~4872 | ~163s |
 
 plus the paired counts (b, c, p) for native_thinking vs baseline_plain and native_thinking vs pipeline@high.
-4. **Constitution false refusals**: *"0 of 16 fiber + code answers refused or sanitised."* — Only 16 of 25 fiber+code answers were available (6 of 15 fiber items + 10 code items in the eval checkpoint; 9 fiber items not yet evaluated). All 16 passed.
-5. **Router eval row** — Router integrated into ReasoningEngine but unmeasured; needs eval row (accuracy, % escalated, cost) + fiber trigger. Current trigger: verifier failure.
-6. **Full ablation (45 items)** — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively. Confirm on full set.
-7. **First fiber calculator tool** — e.g., link budget calculator; fiber domain accuracy reported separately
+2. **Constitution false refusals**: *"0 of 16 fiber + code answers refused or sanitised."* — Only 16 of 25 fiber+code answers were available (6 of 15 fiber items + 10 code items in the eval checkpoint; 9 fiber items not yet evaluated). All 16 passed.
+3. **Router eval row** — Router integrated into ReasoningEngine but unmeasured; needs eval row (accuracy, % escalated, cost) + fiber trigger. Current trigger: verifier failure.
+4. **Full ablation (45 items)** — Current ablation used 3 items/dataset (12 total), too small to rank gates definitively. Confirm on full set.
+5. **First fiber calculator tool** — e.g., link budget calculator; fiber domain accuracy reported separately
 
-If items 1–4 take a day and items 5–7 take a few days, the next review can say whether the pipeline helps on the model you're running. That's the question this whole project depends on.
+If items 0–4 take a day and items 5–6 take a few days, the next review can say whether the pipeline helps on the model you're running. That's the question this whole project depends on.
 
 ---
 
@@ -382,4 +387,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Phase 1 partially complete — full ablation (45 items) remaining. **native_thinking is DEFAULT on 4B (93.3%, beats everything at 1/60th the latency); gates as optional explain mode only.** native_thinking default not yet hardcoded in reasoning.py — TODO: set default effort to "none" and add engine/path marker in responses.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (84.4% pipeline@high, 93.3% native_thinking, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation shows report-only beats gated configs — scope gate -33pp, attack gate -8pp. Math verifier + code verifier + 34 unit tests built. Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Phase 1 partially complete — full ablation (45 items) remaining. **IMPORTANT: `native_thinking` is NOT the model's thinking mode** — `run_native_thinking` and `run_baseline_plain` both call `engine.reason(issue, effort="none")`; no thinking-mode code path exists. The default IS effort="none" (hardcoded in `reasoning.py` line 610), which is clean single-pass. Default explicitly set; engine/path marker still needed (see §8 item 0).

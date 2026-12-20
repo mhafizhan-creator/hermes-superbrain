@@ -246,7 +246,14 @@ class EscalationRouter:
             else:
                 self.stats["escalations"] += 1
                 # Cloud pass: single reason() call, cloud key read from env inside engine
-                cloud = self.engine.reason(issue, effort, model, None, p.cloud_provider)
+                cloud = self.engine.reason(
+                    issue,
+                    mode="native_thinking",
+                    effort=effort,
+                    model=model,
+                    cloud_api_key=None,
+                    provider=p.cloud_provider,
+                )
                 self.stats["cloud"] += 1
                 self.stats["cost_usd"] += cost
                 return EscalatedResult(

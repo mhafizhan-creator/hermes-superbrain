@@ -364,6 +364,8 @@ class ReasoningResult:
     escalated: bool = False
     escalation_reason: str = ""
     escalation_decision_details: str = ""
+    # Engine/path marker: which engine and path produced this answer
+    path: str = ""
 
 
 @dataclass
@@ -523,10 +525,17 @@ class ReasoningEngine:
 
         for i in range(max(1, n)):
             try:
-                # Positional call: reason(issue, effort, model, cloud_api_key, provider, prev_signature, tools, ...)
+                # Keyword call: mode + effort are distinct now; don't pass positionally.
                 r = self.reason(
-                    issue, effort, model, cloud_api_key, provider,
-                    prev_signature, tools, temperature=temperature,
+                    issue,
+                    mode="native_thinking",
+                    effort=effort,
+                    model=model,
+                    cloud_api_key=cloud_api_key,
+                    provider=provider,
+                    prev_signature=prev_signature,
+                    tools=tools,
+                    temperature=temperature,
                 )
                 answer = r.answer or ""
                 sample_provider = r.provider
@@ -607,6 +616,7 @@ class ReasoningEngine:
     def reason(
         self,
         issue: str,
+        mode: str = "native_thinking",
         effort: str = "none",
         model: str | None = None,
         cloud_api_key: str | None = None,
@@ -625,14 +635,18 @@ class ReasoningEngine:
         RLVR scoring, Ultra Mode subagents, interleaved think-tool-think loops, IPI
         hardening, lean token calibration, and implicit prefix caching.
 
-        Set provider=\"auto\" to auto-detect which AI is available (local preferred,
+        *mode* names the engine/path taken and is stamped on the result as `path`.
+        `"native_thinking"` (default) = clean single-pass, effort="none".
+        `"pipeline@<effort>"` = gated pipeline. `"thinking"` = model's real thinking
+        mode (passes reasoning_effort to LM Studio; needs a thinking-capable model).
+        Set provider="auto" to auto-detect which AI is available (local preferred,
         then cloud, then offline). Pass *tools* to enable interleaved think-tool-think
         loops between gates. Set *planner_mode* to split planning from execution
         (Antigravity Orchestrator pattern).
         """
         issue = (issue or "").strip()
         if not issue:
-            return ReasoningResult(issue=issue, effort=effort, model=self.model, provider="local")
+            return ReasoningResult(issue=issue, effort=effort, model=self.model, provider="local", path=mode)
 
         effort_key = effort.lower().strip() if isinstance(effort, str) else "medium"
         if effort_key not in EFFORT_GATES:
@@ -649,6 +663,21 @@ class ReasoningEngine:
             self._offline_only = True
             cloud_api_key = None
         gates = EFFORT_GATES[effort_key]
+
+        # Engine/path marker: stamp which engine/path produced this answer.
+        path = mode
+        if mode.startswith("pipeline@"):
+            path = mode
+        elif mode == "native_thinking":
+            path = "native_thinking"
+        elif mode == "thinking":
+            path = "thinking"
+        else:
+            path = mode
+
+        # Thinking-mode wiring: pass reasoning_effort to LM Studio when mode=="thinking".
+        # Stored on the instance so _call_model can read it (eval runs are sequential).
+        self._reasoning_effort = "high" if mode == "thinking" else None
 
         # --- Neon: unified token pool ---
         token_budget = TokenBudget(total=token_budget_total)
@@ -1011,6 +1040,7 @@ class ReasoningEngine:
                     escalated=True,
                     escalation_reason=decision.reason,
                     escalation_decision_details=decision.details,
+                    path=path,
                 )
 
         # --- Save trace to cross-session memory (BigBrain Paid) ---
@@ -1073,6 +1103,7 @@ class ReasoningEngine:
             planner_mode=planner_mode,
             executor_results=executor_results,
             constitution_violations=constitution_violations,
+            path=path,
         )
 
     def _plan_issue(
@@ -1320,16 +1351,18 @@ class ReasoningEngine:
 
     # ---------------------------------------------------------------- model calls
 
-    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None, temperature: float = 0.2) -> tuple[str, str]:
+    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None, temperature: float = 0.2, reasoning_effort: str | None = None) -> tuple[str, str]:
         """Local LM Studio first, cloud fallback, offline trace last.
 
         Returns (output_text, provider) where provider is one of local/cloud/offline.
         """
+        if reasoning_effort is None:
+            reasoning_effort = getattr(self, "_reasoning_effort", None)
         if self._offline_only:
             return self._offline_reason(messages), "offline"
 
         try:
-            return self._local_chat(messages, temperature), "local"
+            return self._local_chat(messages, temperature, reasoning_effort=reasoning_effort), "local"
         except Exception as exc:
             logger.debug("local model unreachable (%s); trying cloud", exc)
         key = cloud_api_key or os.getenv("CLOUD_API_KEY", "")
@@ -1340,11 +1373,11 @@ class ReasoningEngine:
                 logger.debug("cloud model failed (%s); offline trace", exc)
         return self._offline_reason(messages), "offline"
 
-    def _local_chat(self, messages: list[dict[str, str]], temperature: float = 0.2) -> str:
+    def _local_chat(self, messages: list[dict[str, str]], temperature: float = 0.2, reasoning_effort: str | None = None) -> str:
         last_exc: Exception | None = None
         for attempt in range(1, 4):
             try:
-                return self._local_chat_once(messages, temperature)
+                return self._local_chat_once(messages, temperature, reasoning_effort=reasoning_effort)
             except Exception as exc:
                 last_exc = exc
                 if attempt < 3:
@@ -1352,10 +1385,11 @@ class ReasoningEngine:
                     _t.sleep(1.0 * attempt)
         raise last_exc or LLMError("local model failed after retries")
 
-    def _local_chat_once(self, messages: list[dict[str, str]], temperature: float = 0.2) -> str:
-        body = json.dumps(
-            {"model": self.model, "messages": messages, "temperature": temperature, "stream": False}
-        ).encode("utf-8")
+    def _local_chat_once(self, messages: list[dict[str, str]], temperature: float = 0.2, reasoning_effort: str | None = None) -> str:
+        body = {"model": self.model, "messages": messages, "temperature": temperature, "stream": False}
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
+        body = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             f"{self.local_url}/v1/chat/completions",
             data=body,
