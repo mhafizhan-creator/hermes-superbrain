@@ -256,7 +256,7 @@ class FreeReasoningBrainAdapter:
     def reason(self, issue: str, effort: str = "medium", model: str | None = None,
                cloud_api_key: str | None = None, provider: str | None = None,
                tools: list[dict] | None = None, token_budget_total: int = 1048576,
-               planner_mode: bool = False, prev_signature: str = "") -> ReasoningResult:
+               prev_signature: str = "") -> ReasoningResult:
         """Adapter to make FreeReasoningBrain compatible with SuperBrain's reason() interface."""
         thinking_md, final_answer = self.brain.process(issue)
         
@@ -598,7 +598,6 @@ class SuperbrainApp:
         provider = body.get("provider") or "auto"
         tools = body.get("tools") or None
         token_budget_total = body.get("token_budget_total") or NEON_TOKEN_POOL
-        planner_mode = body.get("planner_mode") or False
         if provider != "local" and provider != "auto" and not model:
             model = {
                 "nvidia": "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -621,7 +620,6 @@ class SuperbrainApp:
                 provider=provider,
                 tools=tools,
                 token_budget_total=token_budget_total,
-                planner_mode=planner_mode,
                 mode=mode,
             )
             if mode == "explain":
@@ -648,15 +646,11 @@ class SuperbrainApp:
             "tool_results": result.tool_results,
             "latent_passes_total": result.latent_passes_total,
             "rlvr_scores": result.rlvr_scores,
-            "ultra_mode": result.ultra_mode,
-            "subagent_results": result.subagent_results,
             "token_budget": result.token_budget,
             "prefix_cache_hits": result.prefix_cache_hits,
             "ipi_events": result.ipi_events,
             "lean_savings": result.lean_savings,
             "decode_hops": result.decode_hops,
-            "planner_mode": result.planner_mode,
-            "executor_results": result.executor_results,
         }).encode("utf-8")
 
     def _handle_backend(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:

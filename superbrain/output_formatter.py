@@ -122,24 +122,6 @@ def format_result(result: ReasoningResult, include_trace: bool = True) -> str:
             lines.append(f"- Gate: {ev.get('gate', '?')}, Tool: {ev.get('tool', '?')}, Call: {ev.get('call_id', '?')}")
         lines.append("")
 
-    # ------------------------------------------------------------------ planner/executor
-    if result.planner_mode and result.executor_results:
-        lines.append("## Planner-Executor (Antigravity)")
-        lines.append("")
-        lines.append(f"Sub-tasks executed: {len(result.executor_results)}")
-        for er in result.executor_results:
-            lines.append(f"- Task {er.get('task_id', '?')}: {er.get('summary', '')[:100]}")
-        lines.append("")
-
-    # ------------------------------------------------------------------ ultra mode
-    if result.ultra_mode and result.subagent_results:
-        lines.append("## Ultra Mode (Astra Subagents)")
-        lines.append("")
-        lines.append(f"Subagents: {len(result.subagent_results)}")
-        for sa in result.subagent_results:
-            lines.append(f"- {sa.get('id', '?')}: {sa.get('summary', '')[:100]}")
-        lines.append("")
-
     return "\n".join(lines)
 
 

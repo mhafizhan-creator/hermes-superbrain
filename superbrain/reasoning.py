@@ -349,16 +349,12 @@ class ReasoningResult:
     tool_results: dict = field(default_factory=dict)
     latent_passes_total: int = 0
     rlvr_scores: dict = field(default_factory=dict)
-    ultra_mode: bool = False
-    subagent_results: list = field(default_factory=list)
     # Neon fields
     token_budget: dict = field(default_factory=dict)
     prefix_cache_hits: int = 0
     ipi_events: list = field(default_factory=list)
     lean_savings: int = 0
     decode_hops: int = 0
-    planner_mode: bool = False
-    executor_results: list = field(default_factory=list)
     constitution_violations: list = field(default_factory=list)
     # Escalation router fields
     escalated: bool = False
@@ -624,7 +620,6 @@ class ReasoningEngine:
         prev_signature: str = "",
         tools: list[dict] | None = None,
         token_budget_total: int = NEON_TOKEN_POOL,
-        planner_mode: bool = False,
         temperature: float = 0.2,
         constitution_filter: ConstitutionalFilter | None = None,
     ) -> ReasoningResult:
@@ -646,8 +641,7 @@ class ReasoningEngine:
 
         Set provider="auto" to auto-detect which AI is available (local preferred,
         then cloud, then offline). Pass *tools* to enable interleaved think-tool-think
-        loops between gates. Set *planner_mode* to split planning from execution
-        (Antigravity Orchestrator pattern).
+        loops between gates.
         """
         issue = (issue or "").strip()
         if not issue:
@@ -708,36 +702,7 @@ class ReasoningEngine:
             import json as _json
             return _json.loads(cached_result)
 
-        # --- Neon: planner-executor mode (Antigravity Orchestrator) ---
-        # In planner mode, decompose the issue into sub-tasks and hand routine
-        # execution to a fast local model, keeping the planner for architecture
-        # decisions and complex debugging.
-        executor_results: list[dict] = []
-        if planner_mode and provider != "offline":
-            sub_plan = self._plan_issue(issue, effort_key, model, cloud_api_key, provider)
-            for task in sub_plan.get("sub_tasks", [])[:3]:
-                task_result = self._execute_planner_task(task, model, cloud_api_key, provider)
-                executor_results.append(task_result)
-            if executor_results:
-                summaries = "\n".join(
-                    f"[task {r['task_id']}] {r.get('summary', '')}" for r in executor_results
-                )
-                prior = f"Planner-executor sub-task results:\\n{summaries}\\n"
-            else:
-                prior = ""
-        else:
-            prior = ""
-
-        # Astra Ultra Mode: xhigh/max spawns parallel subagent passes.
-        ultra_mode = effort_key in ("xhigh", "max")
-        subagent_results: list[dict] = []
-        if ultra_mode and provider != "offline":
-            subagent_results = self._ultra_mode_subagents(issue, effort_key, model, cloud_api_key, provider)
-            if subagent_results:
-                summaries = "\n".join(
-                    f"[subagent {i+1}] {r.get('summary', '')}" for i, r in enumerate(subagent_results)
-                )
-                prior = (prior + "\n" if prior else "") + f"Ultra Mode subagent pre-analysis:\n{summaries}\n"
+        prior = ""
 
         # --- Cross-session memory injection (BigBrain Paid) ---
         # Recall similar past reasoning traces and prepend to prior context.
@@ -1036,8 +1001,6 @@ class ReasoningEngine:
                     tool_results={},
                     latent_passes_total=cloud.latent_passes_total,
                     rlvr_scores=cloud.rlvr_scores,
-                    ultra_mode=cloud.ultra_mode,
-                    subagent_results=cloud.subagent_results,
                     token_budget={
                         "total": token_budget.total,
                         "used": token_budget.used,
@@ -1050,8 +1013,6 @@ class ReasoningEngine:
                     ipi_events=ipi_events,
                     lean_savings=lean_savings,
                     decode_hops=decode_hops,
-                    planner_mode=planner_mode,
-                    executor_results=cloud.executor_results,
                     constitution_violations=cloud.constitution_violations,
                     escalated=True,
                     escalation_reason=decision.reason,
@@ -1102,8 +1063,6 @@ class ReasoningEngine:
             tool_results=tool_results,
             latent_passes_total=latent_passes_total,
             rlvr_scores=rlvr_scores,
-            ultra_mode=ultra_mode,
-            subagent_results=subagent_results,
             token_budget={
                 "total": token_budget.total,
                 "used": token_budget.used,
@@ -1116,88 +1075,9 @@ class ReasoningEngine:
             ipi_events=ipi_events,
             lean_savings=lean_savings,
             decode_hops=decode_hops,
-            planner_mode=planner_mode,
-            executor_results=executor_results,
             constitution_violations=constitution_violations,
             path=path,
         )
-
-    def _plan_issue(
-        self,
-        issue: str,
-        effort_key: str,
-        model: str,
-        cloud_api_key: str | None,
-        provider: str,
-    ) -> dict:
-        """Neon planner-executor mode: decompose the issue into planner-assigned
-        sub-tasks that can be executed by a fast local model (Hydrogen equivalent).
-        Returns a dict with 'sub_tasks' list.
-        """
-        plan_prompt = (
-            "You are a planner in the Antigravity Orchestrator pattern. "
-            "Break the issue into independent sub-tasks suitable for a fast executor "
-            "model. Return JSON: {\"sub_tasks\": [{\"task_id\": \"...\", \"description\": \"...\", "
-            "\"complexity\": \"simple|complex\", \"depends_on\": []}]}.\n\n"
-            f"Issue: {issue}"
-        )
-        messages = [
-            {"role": "system", "content": "You are a system architect and planner."},
-            {"role": "user", "content": plan_prompt},
-        ]
-        try:
-            output, _prov = self._call_model(
-                messages, model, cloud_api_key
-            )
-        except Exception:
-            return {"sub_tasks": []}
-
-        import json as _json
-        try:
-            data = _json.loads(output)
-            return data if isinstance(data, dict) else {"sub_tasks": []}
-        except _json.JSONDecodeError:
-            start = output.find("{")
-            end = output.rfind("}")
-            if start != -1 and end != -1 and end > start:
-                try:
-                    return _json.loads(output[start:end+1])
-                except _json.JSONDecodeError:
-                    return {"sub_tasks": []}
-            return {"sub_tasks": []}
-
-    def _execute_planner_task(
-        self,
-        task: dict,
-        model: str,
-        cloud_api_key: str | None,
-        provider: str,
-    ) -> dict:
-        """Execute a single planner sub-task using a fast local model pass."""
-        task_prompt = (
-            "You are a fast executor model (Hydrogen equivalent). Solve this single "
-            "sub-task directly and concisely. Return JSON: {\"task_id\": \"...\", "
-            "\"summary\": \"...\", \"result\": \"...\"}.\n\n"
-            f"Task: {task.get('description', '')}\n"
-            f"Task ID: {task.get('task_id', 'unknown')}"
-        )
-        messages = [
-            {"role": "system", "content": "You are a fast execution model."},
-            {"role": "user", "content": task_prompt},
-        ]
-        try:
-            output, _prov = self._call_model(
-                messages, model, cloud_api_key
-            )
-        except Exception:
-            return {"task_id": task.get("task_id", "unknown"), "summary": "offline", "result": ""}
-
-        import json as _json
-        try:
-            data = _json.loads(output)
-            return data if isinstance(data, dict) else {"task_id": task.get("task_id", "unknown"), "summary": output[:200], "result": output}
-        except _json.JSONDecodeError:
-            return {"task_id": task.get("task_id", "unknown"), "summary": output[:200], "result": output}
 
     def _extract_tool_call(self, output: str) -> dict | None:
         """Extract a TOOL_CALL: {...} line from model output. Returns None if none found."""
@@ -1301,69 +1181,6 @@ class ReasoningEngine:
             score -= 0.15 * (word_count - 400) / 400
 
         return max(0.0, min(1.0, score))
-
-    def _ultra_mode_subagents(
-        self,
-        issue: str,
-        effort_key: str,
-        model: str,
-        cloud_api_key: str | None,
-        provider: str,
-    ) -> list[dict]:
-        """Astra Ultra Mode: spawn parallel subagent reasoning passes.
-
-        Divides the complex workload into independent sub-tasks, has each subagent
-        reason through them (with latent passes), then verifies cross-subagent
-        consistency and synthesizes. Used for xhigh/max effort.
-        """
-        subagents = [
-            {"id": "subagent-1", "focus": "primary analysis and core solution"},
-            {"id": "subagent-2", "focus": "edge cases and failure modes"},
-            {"id": "subagent-3", "focus": "verification and cross-checking"},
-        ]
-        results: list[dict] = []
-        for sa in subagents:
-            sub_prompt = (
-                f"You are subagent {sa['id']} in Astra Ultra Mode. "
-                f"Your focus: {sa['focus']}.\\n\\n"
-                f"Original issue: {issue}\\n\\n"
-                "Produce a concise sub-analysis focused on your area. "
-                "Output only your sub-analysis."
-            )
-            messages = [
-                {"role": "system", "content": "You are an Astra Ultra Mode subagent."},
-                {"role": "user", "content": sub_prompt},
-            ]
-            try:
-                output, _prov = self._call_model(
-                    messages, model, cloud_api_key
-                )
-            except Exception as exc:  # fail closed
-                logger.debug("Ultra Mode subagent %s failed: %s", sa["id"], exc)
-                output = f"Subagent {sa['id']} offline fallback: could not reach model."
-
-            score = self._rlvr_score(output, "verify")
-            results.append({
-                "id": sa["id"],
-                "focus": sa["focus"],
-                "summary": output[:300],
-                "full": output,
-                "rlvr_score": score,
-                "provider": provider,
-            })
-
-        # Cross-subagent verification: check consistency across subagents.
-        summaries = " | ".join(r["summary"] for r in results)
-        cross_score = self._rlvr_score(summaries, "verify")
-        results.append({
-            "id": "cross-verify",
-            "focus": "cross-subagent consistency",
-            "summary": f"Cross-subagent RLVR consistency score: {cross_score:.2f}",
-            "full": summaries,
-            "rlvr_score": cross_score,
-            "provider": provider,
-        })
-        return results
 
     # ---------------------------------------------------------------- model calls
 

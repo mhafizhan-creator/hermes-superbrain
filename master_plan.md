@@ -222,8 +222,6 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── auth.py                — JWT auth
 │   ├── license_service.py     — License key management (P3.3)
 │   ├── constitution.py        — Constitutional safety filter (P2.3, deferred v1.1)
-│   ├── kv_cache_manager.py    — gate-prefix tracking metadata (P2.1)
-│   ├── speculative_decoding.py — Draft-verify decoder (P2.1)
 │   ├── computer_use.py        — Browser/file/terminal access (P3.1)
 │   ├── plugin_registry.py     — Third-party plugin registry (P3.2)
 │   └── config.py              — Configuration
@@ -246,12 +244,11 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── test_plugin.py (9)
 │   ├── test_plugin_registry.py (20)
 │   ├── test_sandbox.py       # Execution sandbox tests
-│   ├── test_speculative_decoding.py (21)
 │   ├── test_computer_use.py (32)
 │   ├── test_thinking_mode_smoke.py (1)
 │   ├── test_verifiers.py (34)
 │   ├── test_license_service.py (17)
-│   └── ...                   # 295 passed, 3 skipped total
+│   └── ...                   # 274 passed, 3 skipped total
 ├── evals/
 │   ├── results/              # Eval JSONL outputs (per-config, per-run)
 │   └── ...                   # Eval harness scripts
@@ -268,7 +265,7 @@ C:/Users/User/hermes-superbrain-work/
 
 | Suite | Result |
 |-------|--------|
-| pytest (full suite) | 269 passed, 2 skipped |
+| pytest (full suite) | 274 passed, 3 skipped |
 | Benchmark (17 features × 5 iterations) | 85/85 passed, 0 failed |
 | Evaluation harness | 4 datasets, 45 items total, accuracy measured |
 | Hermes loader harness | 19/19 passed |
@@ -291,8 +288,8 @@ C:/Users/User/hermes-superbrain-work/
 > **Missing metrics:** per-dataset breakdowns exist for pipeline@high and the ablation run. Tokens and latency per config are recorded in the ablation but not in the full matrix.
 >
 > **Test count note:** Stop explaining by hand. `pytest --collect-only -q` prints per-file counts that always add up:
-> - test_production_runtime.py: 14, test_computer_use.py: 32, test_constitutional_filter.py: 16, test_debate_orchestrator.py: 15, test_escalation.py: 28, test_license_service.py: 17, test_memory_bridge.py: 19, test_metering_billing.py: 2, test_orchestrator.py: 8, test_plugin.py: 9, test_plugin_registry.py: 20, test_sandbox.py: 12, test_self_consistency.py: 12, test_speculative_decoding.py: 21, test_verifiers.py: 34, test_default_mode.py: 4, test_domain_injection_verifiers.py: 8
-> - Total collected: 271 (269 passed / 2 skipped — the 2 skipped are test_metering_billing)
+> - test_production_runtime.py: 14, test_computer_use.py: 32, test_constitutional_filter.py: 16, test_debate_orchestrator.py: 15, test_escalation.py: 28, test_license_service.py: 17, test_memory_bridge.py: 19, test_metering_billing.py: 2, test_orchestrator.py: 8, test_plugin.py: 9, test_plugin_registry.py: 20, test_sandbox.py: 12, test_self_consistency.py: 12, test_thinking_mode_smoke.py: 1, test_verifiers.py: 34, test_default_mode.py: 6, test_domain_injection_verifiers.py: 8
+> - Total collected: 275 (274 passed / 3 skipped — the 3 skipped are test_metering_billing + test_thinking_mode_smoke)
 > - DomainVerifier and InjectionVerifier now have unit tests in `tests/test_domain_injection_verifiers.py`; they remain wired into the verifier map.
 > - Regenerate this block with `pytest --collect-only -q` on every change rather than typing counts by hand.
 >
@@ -337,10 +334,10 @@ Replaces the old audit list in §8. This is the build plan from `improvement_pla
 
 | # | Task | Time | Done when |
 |---|------|------|-----------|
-| 1 | Rename `native_thinking` → `single_pass`; delete duplicate runner; path marker; default test | hours | Marker visible in a Hermes reply |
-| 2 | Eval at temperature 0 (+ seed); record temp in results | hours | Two runs of `single_pass` agree within 1 item |
-| 3 | Tests for `DomainVerifier` and `InjectionVerifier`, or remove from map | 1 day | Test names in §4 |
-| 4 | Pruning (4 modules) in one commit; regenerate counts | 1–2 days | `pytest --collect-only` block updated |
+| 1 | Rename `native_thinking` → `single_pass`; delete duplicate runner; path marker; default test | hours | ✅ Done — path marker stamped on every response |
+| 2 | Eval at temperature 0 (+ seed); record temp in results | hours | ✅ Done — `assert_eval_isolation()` enforces; temp recorded in metadata |
+| 3 | Tests for `DomainVerifier` and `InjectionVerifier`, or remove from map | 1 day | ✅ Done — `tests/test_domain_injection_verifiers.py` |
+| 4 | Pruning (4 modules) in one commit; regenerate counts | 1–2 days | ✅ Done — speculative decoding, KV manager, Ultra Mode, Planner-Executor removed |
 | 5 | **Fiber toolkit** + tool calling + fiber verifier; `/calc` | week 1 | Calculation items ≈ 100% |
 | 6 | **Real thinking mode** as new config; compare with `single_pass` | week 1 | Thinking row with reasoning tokens + latency |
 | 7 | 50+ fiber items written by you (calculation / concept / troubleshooting), 20 frozen | week 1–2 | Fiber accuracy by type |
@@ -355,9 +352,9 @@ With `single_pass` as default, several features exist for the gated path but wer
 | Feature | Status | Recommendation |
 |---------|--------|----------------|
 | Debate (5 agents + critic) | Exists, untested vs single_pass | Keep only if it beats single_pass in one eval run |
-| Speculative decoding + KV cache | Off by default, no speedup on single GPU | Remove — never shown to help |
-| Ultra Mode / refinement passes | Unused on default path | Remove — dead code |
-| Planner-Executor | Same model on single GPU | Remove — no separate fast model exists |
+| Speculative decoding + KV cache | Removed — never helped on single GPU | ✅ Pruned |
+| Ultra Mode / refinement passes | Removed — unused on default path | ✅ Pruned |
+| Planner-Executor | Removed — same model on single GPU | ✅ Pruned |
 
 Do the removals in one commit, run `pytest --collect-only`, and record the new count.
 
@@ -418,4 +415,4 @@ Don't tag v1.0 until all of these hold:
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (93.3% single_pass, 84.4% pipeline@high, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation percentages retired (12-item run smaller than noise). `single_pass` replaced `native_thinking`/`baseline_plain` — same code (`engine.reason(issue, effort="none")`), no thinking-mode code path anywhere. Default explicitly set to `single_pass`; engine/path marker stamped on every response. Math verifier + code verifier + DomainVerifier + InjectionVerifier + fiber toolkit (24 tests) + thinking smoke test + default-mode tests + verifier tests built (295 passed, 3 skipped). Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Roadmap (§6): fiber tools, real thinking mode test, document lookup, router, pruning, 4B vs 9B comparison.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval numbers measured on 4B (93.3% single_pass, 84.4% pipeline@high, 88.9% self_consistency@5, 91.7% report-only). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation percentages retired (12-item run smaller than noise). `single_pass` replaced `native_thinking`/`baseline_plain` — same code (`engine.reason(issue, effort="none")`), no thinking-mode code path anywhere. Default explicitly set to `single_pass`; engine/path marker stamped on every response. Math verifier + code verifier + DomainVerifier + InjectionVerifier + fiber toolkit (24 tests) + thinking smoke test + default-mode tests + verifier tests built (274 passed, 3 skipped). Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Pruning ✅ complete (speculative decoding, KV manager, Ultra Mode, Planner-Executor removed). Roadmap (§6): fiber tools, real thinking mode test, document lookup, router, 4B vs 9B comparison.
