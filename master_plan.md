@@ -154,18 +154,19 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - **EXPERIMENTAL:** Blocklist-based terminal control can be bypassed on Windows (symlinks, junctions, UNC, 8.3 names, PowerShell, `cmd /c`). Enable only with allowlist + container + per-command human approval.
 - 32 unit tests; all fail-closed
 
-### 2.13 Plugin Registry — 🟡 Partial (EXPERIMENTAL, local-only)
+### 2.13 Plugin Registry — ⏳ Deferred to v1.1 (EXPERIMENTAL, local-only)
 
 - Third-party reasoning engine plugin registry with discovery, install, load/unload, compatibility checks, sandbox levels, stats
-- **Plugins load in-process via `importlib`.** A loaded plugin can do anything the host process can — sandbox levels are declarative only until out-of-process execution (container or WASM) with signed manifests is implemented.
-- Limit to trusted local plugins you have reviewed; do not add remote install or discovery.
+- **Plugins load in-process via `importlib`.** A loaded plugin can do anything the host process can — this bypasses your container sandbox entirely. **Defer the registry to v1.1**; route plugins through a subprocess/RPC boundary inside the existing sandbox, or drop remote install/discovery entirely.
+- Until v1.1: limit to trusted local plugins you have reviewed; do not add remote install or discovery.
 - 20 unit tests
 
-### 2.14 Paid Tier — ✅ Done (Business)
+### 2.14 Paid Tier — ⏳ Revisit for v1.0 (MIT vs DRM tension)
 
 - Fingerprint-bound license keys, bind/unlock/rotate, org/member tiers with key limits, encrypted DB fields (**Fernet** from `cryptography` package — optional dependency; **fails closed** without it unless `SUPERBRAIN_ALLOW_PLAINTEXT_LICENSE=1` is set), HTTP validation server on port 5543
 - 17 unit tests
-- **MIT license + license DRM check can be removed; document honestly.** Pricing: superbrain + LM Studio/Ollama = **FREE forever locally**. Licensing applies to hosted/cloud deployment features only.
+- **MIT license + client-side DRM is a contradiction.** Open-source users can legally strip the Fernet check in seconds, adding code complexity without real protection. Recommended path: separate the open-core local engine (MIT, no client-side DRM) from a proprietary cloud/enterprise repo for hosted deployment features, or remove client-side DRM entirely. Until a decision is made, the check remains but is documented as a known MIT/DRM conflict.
+- Pricing: superbrain + LM Studio/Ollama = **FREE forever locally**. Licensing applies to hosted/cloud deployment features only.
 
 ### 2.15 Speculative Decoding (KV Cache Manager + Draft-Verify) — 🟡 Partial (EXPERIMENTAL)
 
@@ -174,7 +175,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - **Hardware note:** on a single 8 GB GPU, a second draft model cannot be staged. Draft and verify run on the same model via the same HTTP API, so there is no KV-cache speedup — drafting costs roughly the same as verifying. Measure latency with speculation on vs off before keeping; remove if it does not reduce wall-clock time. LM Studio's own speculative decoding with a tiny draft model is the alternative if VRAM allows.
 - **EXPERIMENTAL:** off by default. Enable only after measuring latency improvement.
 
-### 2.16 Constitutional Safety Filter — 🟡 Partial (EXPERIMENTAL)
+### 2.16 Constitutional Safety Filter — ⏳ Deferred to v1.1 (EXPERIMENTAL)
 
 - `superbrain/constitution.py` — fail-checked before answers leave the engine
 - 5 default principles (harmful content, dangerous medical advice, PII, hate/harassment, self-harm)
@@ -182,6 +183,7 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 - Fail-closed: refuse (high severity), sanitize (medium), pass (clean)
 - Wired into `reason()` — **off by default** (`constitution_filter=None` means no filtering). Not applied during any of the Dec 16–17 eval runs.
 - **EXPERIMENTAL:** regex rules are blunt; fiber-domain terms like "kill" (kill a process), "cut", "burn" (fusion splicer), "laser safety", "attack" (your own ATTACK gate), PII-like serial numbers/circuit IDs can trigger false refusals. **False-refusal rate measured: 0/16 on fiber + code answers (scripts/constitution_false_refusals.py).** Only 16 of 25 fiber+code answers were available (6 of 15 fiber items + 10 code items from the eval checkpoint); 9 fiber items not yet evaluated.
+- **Recommendation:** for local single-user workflows, drop the regex rules entirely and rely on IPI sanitization instead; or replace with a lightweight classifier. Defer to v1.1.
 - Filter applies to the **final answer only**, not internal gate text (the ATTACK gate must not be flagged).
 - 24 unit tests
 
@@ -226,7 +228,7 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── test_computer_use.py (32)
 │   ├── test_license_service.py (17)
 │   ├── test_sandbox.py       # Execution sandbox tests
-│   └── ...                   # 257 passed, 2 skipped total
+│   └── ...                   # 269 passed, 2 skipped total
 ├── evals/
 │   ├── results/              # Eval JSONL outputs (per-config, per-run)
 │   └── ...                   # Eval harness scripts
@@ -243,7 +245,7 @@ C:/Users/User/hermes-superbrain-work/
 
 | Suite | Result |
 |-------|--------|
-| pytest (full suite) | 257 passed, 2 skipped |
+| pytest (full suite) | 269 passed, 2 skipped |
 | Benchmark (17 features × 5 iterations) | 85/85 passed, 0 failed |
 | Evaluation harness | 4 datasets, 45 items total, accuracy measured |
 | Hermes loader harness | 19/19 passed |
@@ -377,7 +379,7 @@ The remaining build work (items 5–10) lives in **§6 Roadmap**. When fiber too
 
 Don't tag v1.0 until all of these hold:
 
-- [x] Eval matrix includes `single_pass` baseline, ≥150 items, memory isolated during evals
+- [ ] Eval matrix includes `single_pass` baseline, ≥150 items, memory isolated during evals
 - [ ] Best pipeline config beats `single_pass` on the fiber set by a margin outside the noise, or the pipeline is simplified to what does
 - [x] Code dataset produces sensible (non-zero) baseline numbers — `single_pass` code 9/10 on the fixed harness
 - [ ] Verifiers decide memory saves (no self-score gate)
