@@ -21,7 +21,6 @@ def test_thinking_mode_smoke():
         result = eng.reason(
             "Explain why OTDR traces show a gainer at a splice point.",
             mode="thinking",
-            effort="high",
         )
     except Exception as exc:  # LM Studio unreachable → skip, don't fail
         pytest.skip(f"LM Studio not reachable: {exc}")

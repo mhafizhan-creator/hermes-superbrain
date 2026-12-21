@@ -13,6 +13,8 @@ from superbrain.fiber_toolkit import (
     LossBudget,
     dbm_to_mw,
     bidirectional_splice_loss_db,
+    call_tool,
+    check_claimed_value,
     dwdm_channel_spacing_ghz,
     link_loss_budget,
     max_reach_km,
@@ -145,3 +147,54 @@ class TestDispersion:
     def test_negative_rejected(self):
         with pytest.raises(ValueError):
             total_dispersion_ps(17.0, -1.0, 0.1)
+
+
+def test_call_tool_valid():
+    out = call_tool("link_loss_budget", {"length_km": 12, "wavelength_nm": 1550, "splices": 6, "connectors": 2})
+    assert out["ok"] is True
+    assert out["result"]["total_db"] == 4.4
+
+
+def test_call_tool_unknown():
+    out = call_tool("make_coffee", {})
+    assert out["ok"] is False
+    assert "unknown tool" in out["error"]
+
+
+def test_call_tool_bad_args():
+    out = call_tool("link_loss_budget", {"length_km": -1})
+    assert out["ok"] is False
+    assert "error" in out
+
+
+def test_check_claimed_value_match():
+    res = check_claimed_value("link_loss_budget",
+                              {"length_km": 12, "wavelength_nm": 1550,
+                               "splices": 6, "connectors": 2},
+                              claimed_value="4.4")
+    assert res["passed"] is True
+    assert res["computed"] == 4.4
+
+
+def test_check_claimed_value_mismatch():
+    res = check_claimed_value("link_loss_budget",
+                              {"length_km": 12, "wavelength_nm": 1550,
+                               "splices": 6, "connectors": 2},
+                              claimed_value="99.9")
+    assert res["passed"] is False
+    assert res["computed"] == 4.4
+    assert res["claimed"] == 99.9
+
+
+def test_check_claimed_value_unverified():
+    res = check_claimed_value("link_loss_budget",
+                              {"length_km": 12, "wavelength_nm": 1550,
+                               "splices": 6, "connectors": 2},
+                              claimed_value="not a number")
+    assert res["passed"] is None
+
+
+def test_call_tool_never_raises():
+    """call_tool never raises, returns error dict instead."""
+    assert call_tool("nonexistent_tool", {})["ok"] is False
+    assert call_tool("link_loss_budget", {"length_km": -5})["ok"] is False

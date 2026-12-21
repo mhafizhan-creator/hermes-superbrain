@@ -50,14 +50,18 @@ def format_result(result: ReasoningResult, include_trace: bool = True) -> str:
     lines.append(result.answer)
     lines.append("")
 
-    # ------------------------------------------------------------------ confidence
-    avg_rlvr = 0.0
-    if result.rlvr_scores:
-        avg_rlvr = sum(result.rlvr_scores.values()) / len(result.rlvr_scores)
-    lines.append(f"**Confidence:** {_confidence_badge(avg_rlvr)} ({avg_rlvr:.2f})")
+    # ------------------------------------------------------------------ confidence / verification badge
+    if result.tool_verification_passed is True:
+        lines.append("**Confidence:** 🟢 Verified (tool)")
+    elif result.tool_verification_passed is False:
+        lines.append("**Confidence:** 🔴 Check this (tool mismatch)")
+    else:
+        lines.append("**Confidence:** ⚪ Unverified")
     lines.append(f"**Model:** {result.model} ({result.provider})")
-    lines.append(f"**Effort:** {result.effort}")
+    if result.effort and result.effort != "none":
+        lines.append(f"**Effort:** {result.effort}")
     lines.append(f"**Gates:** {' → '.join(result.gates)}")
+    lines.append(f"**Engine:** reasoning path={result.path} model={result.model} temp=0")
     lines.append("")
 
     # ------------------------------------------------------------------ reasoning trace

@@ -81,6 +81,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field, asdict
@@ -91,6 +92,9 @@ from superbrain.memory_bridge import MemoryBridge
 from superbrain.tool_sandbox import SandboxedTool
 from superbrain.constitution import ConstitutionalFilter
 from superbrain.verifiers import get_verifier, VerifierResult
+from superbrain.fiber_toolkit import TOOL_SCHEMAS, call_tool, check_claimed_value
+from superbrain import fiber_docs, answer as answer_mod
+from superbrain.tool_loop import LMStudioClient
 
 if TYPE_CHECKING:
     from superbrain.escalation import EscalationRouter
@@ -98,7 +102,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("superbrain.reasoning")
 
 DEFAULT_LOCAL_URL = "http://127.0.0.1:1234"
-DEFAULT_MODEL = "gem4q4"
+DEFAULT_MODEL = "qwen3.8-4b-distill"
 DEFAULT_CLOUD_PROVIDER = "nvidia"
 
 # Neon: unified token pool (1M tokens across input + thinking + output)
@@ -356,12 +360,19 @@ class ReasoningResult:
     lean_savings: int = 0
     decode_hops: int = 0
     constitution_violations: list = field(default_factory=list)
+    # Tool verification: whether a tool-computed value matches the answer
+    tool_verification_passed: bool | None = None
     # Escalation router fields
     escalated: bool = False
     escalation_reason: str = ""
     escalation_decision_details: str = ""
     # Engine/path marker: which engine and path produced this answer
     path: str = ""
+    # Answer-path fields (documents + tools + badge + footer)
+    badge: str = "unverified"
+    footer: str = ""
+    citations: dict = field(default_factory=dict)
+    sources: list = field(default_factory=list)
 
 
 @dataclass
@@ -396,6 +407,7 @@ class ReasoningEngine:
         model: str | None = None,
         cloud_provider: str = DEFAULT_CLOUD_PROVIDER,
         escalation_router: EscalationRouter | None = None,
+        docs_conn: sqlite3.Connection | None = None,
     ) -> None:
         self.local_url = (local_url or os.getenv("HERMES_SUPERBRAIN_LOCAL_URL") or DEFAULT_LOCAL_URL).rstrip("/")
         self.model = model or os.getenv("HERMES_SUPERBRAIN_MODEL") or DEFAULT_MODEL
@@ -404,6 +416,7 @@ class ReasoningEngine:
         self.sandbox = SandboxedTool()
         self.escalation_router = escalation_router
         self._offline_only = False
+        self._docs_conn = docs_conn
 
     # ------------------------------------------------------------------ backend detection
 
@@ -644,8 +657,14 @@ class ReasoningEngine:
         loops between gates.
         """
         issue = (issue or "").strip()
+        self.tool_verification_passed = None
+        self.badge = "unverified"
+        self.footer = ""
+        self.citations = {}
+        self.sources = []
+        model_id = self.model
         if not issue:
-            return ReasoningResult(issue=issue, effort=effort, model=self.model, provider="local", path=mode)
+            return ReasoningResult(issue=issue, effort=effort, model=model_id, provider="local", path=mode, badge="unverified", footer="", citations={}, sources=[])
 
         # effort is scoped strictly to mode="explain"
         if mode != "explain" and effort.lower().strip() != "none":
@@ -754,7 +773,7 @@ class ReasoningEngine:
                     {"role": "user", "content": tool_prompt},
                 ]
                 try:
-                    output, gate_provider = self._call_model(
+                    output, _tc, gate_provider, _model_id = self._call_model(
                         messages, model, cloud_api_key, temperature=temperature
                     )
                     provider = gate_provider
@@ -808,7 +827,7 @@ class ReasoningEngine:
                     {"role": "user", "content": initial_prompt},
                 ]
                 try:
-                    output, gate_provider = self._call_model(
+                    output, _tc, gate_provider, _model_id = self._call_model(
                         messages, model, cloud_api_key, temperature=temperature
                     )
                     provider = gate_provider
@@ -838,7 +857,7 @@ class ReasoningEngine:
                         {"role": "user", "content": refine_prompt},
                     ]
                     try:
-                        refined, gate_provider = self._call_model(
+                        refined, _tc, gate_provider, _model_id = self._call_model(
                             refine_messages, model, cloud_api_key, temperature=temperature
                         )
                         provider = gate_provider
@@ -901,6 +920,36 @@ class ReasoningEngine:
         answer = blocks[-1].thinking if blocks else ""
         thinking_blocks = [b for b in blocks if b.gate != "report"]
 
+        # --- Answer path for single_pass mode (documents + tools + badge + footer) ---
+        # Delegates to answer() which handles document lookup, tool calling,
+        # citation checking, and badge/footer construction.
+        tool_call_rounds = 0
+        last_computed = None
+        last_tool_name = None
+        if mode == "single_pass":
+            client = LMStudioClient(model=model_id or model)
+            ans_result = answer_mod.answer(
+                client,
+                issue,
+                docs_conn=self._docs_conn,
+                model_id=model_id,
+                temperature=temperature,
+                use_tools=bool(tools),
+            )
+            answer = ans_result.text
+            self.badge = ans_result.badge
+            self.footer = ans_result.footer
+            self.citations = ans_result.citations
+            self.sources = ans_result.sources
+            tool_call_rounds = len(ans_result.tool_calls)
+            # Map answer badge to tool_verification_passed for backward compat
+            if self.badge == "verified":
+                self.tool_verification_passed = True
+            elif self.badge == "check_this":
+                self.tool_verification_passed = False
+            else:
+                self.tool_verification_passed = None
+
         # --- Neon: background long-decode chaining ---
         # If the answer exceeds the single-pass decode hop, chain additional hops.
         answer_tokens = _tokens(answer)
@@ -909,7 +958,7 @@ class ReasoningEngine:
             # Budget exhausted: truncate answer
             answer = answer[: NEON_DECODE_HOP * 4] + "\n[TRUNCATED: token budget exhausted]"
 
-        actual_model = self.model if provider == "local" else model
+        actual_model = model_id if provider == "local" else model
 
         # Cache the full result if above threshold
         prefix_cache.set(issue, json.dumps({
@@ -1018,6 +1067,11 @@ class ReasoningEngine:
                     escalation_reason=decision.reason,
                     escalation_decision_details=decision.details,
                     path=path,
+                    tool_verification_passed=None,
+                    badge="unverified",
+                    footer="",
+                    citations={},
+                    sources=[],
                 )
 
         # --- Save trace to cross-session memory (BigBrain Paid) ---
@@ -1077,6 +1131,11 @@ class ReasoningEngine:
             decode_hops=decode_hops,
             constitution_violations=constitution_violations,
             path=path,
+            tool_verification_passed=self.tool_verification_passed,
+            badge=self.badge,
+            footer=self.footer,
+            citations=self.citations,
+            sources=self.sources,
         )
 
     def _extract_tool_call(self, output: str) -> dict | None:
@@ -1184,33 +1243,36 @@ class ReasoningEngine:
 
     # ---------------------------------------------------------------- model calls
 
-    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None, temperature: float = 0.2, reasoning_effort: str | None = None) -> tuple[str, str]:
+    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None, temperature: float = 0.2, reasoning_effort: str | None = None, tools: list[dict] | None = None) -> tuple[str, list[dict], str, str]:
         """Local LM Studio first, cloud fallback, offline trace last.
 
-        Returns (output_text, provider) where provider is one of local/cloud/offline.
+        Returns (output_text, tool_calls, provider, model_id) where provider is one of local/cloud/offline.
         """
         if reasoning_effort is None:
             reasoning_effort = getattr(self, "_reasoning_effort", None)
         if self._offline_only:
-            return self._offline_reason(messages), "offline"
+            return self._offline_reason(messages), [], "offline", self.model
 
         try:
-            return self._local_chat(messages, temperature, reasoning_effort=reasoning_effort), "local"
+            content, tc, model_id = self._local_chat(messages, temperature, reasoning_effort=reasoning_effort, tools=tools)
+            return content, tc, "local", model_id
         except Exception as exc:
             logger.debug("local model unreachable (%s); trying cloud", exc)
         key = cloud_api_key or os.getenv("CLOUD_API_KEY", "")
         if key:
             try:
-                return self._cloud_chat(messages, model, key, temperature), "cloud"
+                cloud_content = self._cloud_chat(messages, model, key, temperature)
+                return cloud_content, [], "cloud", model
             except Exception as exc:
                 logger.debug("cloud model failed (%s); offline trace", exc)
-        return self._offline_reason(messages), "offline"
+        return self._offline_reason(messages), [], "offline", self.model
 
-    def _local_chat(self, messages: list[dict[str, str]], temperature: float = 0.2, reasoning_effort: str | None = None) -> str:
+    def _local_chat(self, messages: list[dict[str, str]], temperature: float = 0.2, reasoning_effort: str | None = None, tools: list[dict] | None = None) -> tuple[str, list[dict], str]:
         last_exc: Exception | None = None
         for attempt in range(1, 4):
             try:
-                return self._local_chat_once(messages, temperature, reasoning_effort=reasoning_effort)
+                content, tool_calls, model_id = self._local_chat_once(messages, temperature, reasoning_effort=reasoning_effort, tools=tools)
+                return content, tool_calls, model_id
             except Exception as exc:
                 last_exc = exc
                 if attempt < 3:
@@ -1218,10 +1280,13 @@ class ReasoningEngine:
                     _t.sleep(1.0 * attempt)
         raise last_exc or LLMError("local model failed after retries")
 
-    def _local_chat_once(self, messages: list[dict[str, str]], temperature: float = 0.2, reasoning_effort: str | None = None) -> str:
+    def _local_chat_once(self, messages: list[dict[str, str]], temperature: float = 0.2, reasoning_effort: str | None = None, tools: list[dict] | None = None) -> tuple[str, list[dict]]:
         body = {"model": self.model, "messages": messages, "temperature": temperature, "stream": False}
         if reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "required"
         body = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             f"{self.local_url}/v1/chat/completions",
@@ -1235,10 +1300,21 @@ class ReasoningEngine:
         choices = payload.get("choices") or []
         if not choices:
             raise RuntimeError("local model returned no choices")
-        content = (choices[0].get("message") or {}).get("content", "") or ""
-        if not content:
+        msg = choices[0].get("message") or {}
+        content = msg.get("content", "") or ""
+        tool_calls = msg.get("tool_calls") or []
+        if not content and not tool_calls:
             raise RuntimeError("local model returned empty content")
-        return content
+        parsed_tool_calls = []
+        for tc in tool_calls:
+            fn = tc.get("function", {})
+            parsed_tool_calls.append({
+                "id": tc.get("id", f"call_{len(parsed_tool_calls)}"),
+                "name": fn.get("name", ""),
+                "args": fn.get("arguments", {}),
+            })
+        resolved_model = payload.get("model", self.model)
+        return content, parsed_tool_calls, resolved_model
 
     def _cloud_chat(self, messages: list[dict[str, str]], model: str, api_key: str, temperature: float = 0.2) -> str:
         """Cloud chat with retry/backoff so transient 429/5xx don't abort later gates."""

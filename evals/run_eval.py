@@ -46,8 +46,10 @@ from collections import Counter
 REPO_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from superbrain.reasoning import ReasoningEngine, EFFORT_GATES
+from superbrain.reasoning import ReasoningEngine, DEFAULT_MODEL, EFFORT_GATES
 from superbrain.tool_sandbox import SandboxedTool
+from superbrain.tool_loop import run_with_tools, run_plain, LMStudioClient
+from superbrain.calc_items import score as calc_score
 from superbrain.verifiers import (
     MathVerifier,
     CodeVerifier,
@@ -210,6 +212,8 @@ class EvalResult:
     latency_ms: float
     tokens_used: int
     error: str | None = None
+    badge: str | None = None
+    tool_calls: list[dict] | None = None
 
 
 def load_dataset(dataset_name: str) -> list[dict]:
@@ -327,6 +331,102 @@ def run_single_pass(engine: ReasoningEngine, item: dict, dataset: str) -> EvalRe
     return _run_one(engine, item, dataset, "single_pass", "none")
 
 
+def run_single_pass_plain(engine: ReasoningEngine, item: dict, dataset: str) -> EvalResult:
+    """Run single_pass with no tools (plain answer, same FINAL: prompt as tools arm)."""
+    question = _effective_question(item, dataset)
+    client = _get_tools_client()
+    start_time = time.time()
+    try:
+        result = run_plain(client, question, temperature=0.0)
+        latency_ms = (time.time() - start_time) * 1000
+        actual = result.answer
+
+        correct, error = verify_item(dataset, item, actual)
+
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config="single_pass_plain",
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer=actual,
+            correct=correct,
+            latency_ms=latency_ms,
+            tokens_used=0,
+            error=error,
+            badge=result.badge,
+            tool_calls=result.tool_calls,
+        )
+    except Exception as exc:
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config="single_pass_plain",
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer="",
+            correct=False,
+            latency_ms=(time.time() - start_time) * 1000,
+            tokens_used=0,
+            error=str(exc),
+        )
+
+
+_tools_client: LMStudioClient | None = None
+
+
+def _get_tools_client() -> LMStudioClient:
+    global _tools_client
+    if _tools_client is None:
+        _tools_client = LMStudioClient(model=DEFAULT_MODEL)
+    return _tools_client
+
+
+def run_single_pass_tools(engine: ReasoningEngine, item: dict, dataset: str) -> EvalResult:
+    """Run single_pass with tool calling via run_with_tools.
+
+    Uses LM Studio's native tool calling. Returns badge and tool_calls
+    on the EvalResult for downstream analysis.
+    """
+    question = _effective_question(item, dataset)
+    client = _get_tools_client()
+    start_time = time.time()
+    try:
+        result = run_with_tools(client, question, max_rounds=3, temperature=0.0)
+        latency_ms = (time.time() - start_time) * 1000
+        actual = result.answer
+
+        correct, error = verify_item(dataset, item, actual)
+
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config="single_pass_tools",
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer=actual,
+            correct=correct,
+            latency_ms=latency_ms,
+            tokens_used=0,
+            error=error,
+            badge=result.badge,
+            tool_calls=result.tool_calls,
+        )
+    except Exception as exc:
+        return EvalResult(
+            item_id=item["id"],
+            dataset=dataset,
+            config="single_pass_tools",
+            question=question,
+            expected_answer=item.get("answer", item.get("test_code")),
+            actual_answer="",
+            correct=False,
+            latency_ms=(time.time() - start_time) * 1000,
+            tokens_used=0,
+            error=str(exc),
+        )
+
+
 def run_pipeline(engine: ReasoningEngine, item: dict, dataset: str, effort: str) -> EvalResult:
     """Run pipeline with specified effort level (mode=explain)."""
     return _run_one(engine, item, dataset, f"explain@{effort}", effort, mode="explain")
@@ -414,6 +514,13 @@ def run_eval(
     """
     assert_eval_isolation()
 
+    # Model mismatch check: refuse to run evals if the loaded model
+    # doesn't match the release model pinned in DEFAULT_MODEL.
+    loaded = get_lmstudio_models()
+    if loaded and loaded.get("model_id") != DEFAULT_MODEL:
+        print(f"WARNING: LM Studio loaded model '{loaded['model_id']}' does not match "
+              f"release model '{DEFAULT_MODEL}'. Eval results may not be comparable.", flush=True)
+
     if datasets is None:
         datasets = ["math_gsm8k", "code_unit_tests", "domain_fiber", "injection"]
 
@@ -439,6 +546,10 @@ def run_eval(
 
             if config == "single_pass":
                 result = run_single_pass(engine, item, dataset_name)
+            elif config == "single_pass_tools":
+                result = run_single_pass_tools(engine, item, dataset_name)
+            elif config == "single_pass_plain":
+                result = run_single_pass_plain(engine, item, dataset_name)
             elif config.startswith("pipeline@"):
                 effort = config.split("@")[1]
                 result = run_pipeline(engine, item, dataset_name, effort)

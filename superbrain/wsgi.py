@@ -38,6 +38,7 @@ from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL, ReasoningResu
 from superbrain.debate_orchestrator import DebateOrchestrator
 from superbrain.output_formatter import format_result, format_summary
 from superbrain.tool_sandbox import SandboxedTool, execute_python
+from superbrain.fiber_toolkit import call_tool
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..', 'gateway'))
@@ -419,6 +420,8 @@ class SuperbrainApp:
                 status, body = self._handle_decompose(environ, rid)
             elif path.rstrip("/") == "/v1/reason" and method == "POST":
                 status, body = self._handle_reason(environ, rid)
+            elif path.rstrip("/") == "/v1/calc" and method == "POST":
+                status, body = self._handle_calc(environ, rid)
             elif path.rstrip("/") == "/v1/reason/backend" and method == "GET":
                 status, body = self._handle_backend(environ, rid)
             elif path.rstrip("/") == "/v1/debate" and method == "POST":
@@ -652,6 +655,27 @@ class SuperbrainApp:
             "lean_savings": result.lean_savings,
             "decode_hops": result.decode_hops,
         }).encode("utf-8")
+
+    def _handle_calc(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
+        """POST /v1/calc — Run a fiber tool directly, no model (instant, exact).
+
+        Body: {"tool": "link_loss_budget", "args": {"length_km": 12, "wavelength_nm": 1550, ...}}
+        Returns: {"ok": true, "result": ...} or {"ok": false, "error": ...}
+        """
+        import json as _json
+        data = self._read_body(environ)
+        body = _json.loads(data.decode("utf-8")) if data else {}
+        tool_name = body.get("tool", "")
+        args = body.get("args", {})
+        if not tool_name:
+            status = "400 Bad Request"
+            body_out = _json.dumps({"error": "missing 'tool' parameter"}).encode("utf-8")
+        else:
+            result = call_tool(tool_name, args)
+            status = "200 OK"
+            body_out = _json.dumps(result).encode("utf-8")
+        headers = [("Content-Type", "application/json")]
+        return status, body_out
 
     def _handle_backend(self, environ: dict[str, Any], rid: str) -> tuple[str, bytes]:
         """GET /v1/reason/backend — auto-detect which AI backend is available.
