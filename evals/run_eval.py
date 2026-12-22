@@ -484,8 +484,9 @@ def paired_compare(results_a: list[EvalResult], results_b: list[EvalResult]) -> 
 
     p = mcnemar(b_count, c_count)
 
-    acc_a = sum(1 for iid in common_ids if a_map[iid].correct) / len(common_ids)
-    acc_b = sum(1 for iid in common_ids if b_map[iid].correct) / len(common_ids)
+    n_common = len(common_ids)
+    acc_a = sum(1 for iid in common_ids if a_map[iid].correct) / n_common if n_common else 0
+    acc_b = sum(1 for iid in common_ids if b_map[iid].correct) / n_common if n_common else 0
 
     return {
         "b": b_count,

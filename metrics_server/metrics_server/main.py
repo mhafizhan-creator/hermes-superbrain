@@ -206,11 +206,21 @@ class PushMetricsRequest(BaseModel):
 async def push_metrics(req: PushMetricsRequest):
     """Load balancer calls this to report its stats"""
     for _ in range(req.local_calls):
-        record_local_call(req.local_latency_ms / req.local_calls if req.local_calls else 0, req.local_tokens, True, req.local_cost_usd)
+        record_local_call(
+            req.local_latency_ms / req.local_calls if req.local_calls else 0,
+            int(req.local_tokens / req.local_calls) if req.local_calls else 0,
+            True,
+            req.local_cost_usd / req.local_calls if req.local_calls else 0,
+        )
     for _ in range(req.local_failures):
         record_local_call(0, 0, False, 0)
     for _ in range(req.cloud_calls):
-        record_cloud_call(req.cloud_latency_ms / req.cloud_calls if req.cloud_calls else 0, req.cloud_tokens, True, req.cloud_cost_usd)
+        record_cloud_call(
+            req.cloud_latency_ms / req.cloud_calls if req.cloud_calls else 0,
+            int(req.cloud_tokens / req.cloud_calls) if req.cloud_calls else 0,
+            True,
+            req.cloud_cost_usd / req.cloud_calls if req.cloud_calls else 0,
+        )
     for _ in range(req.cloud_failures):
         record_cloud_call(0, 0, False, 0)
     stats.circuit_breaker_failures = req.circuit_breaker_failures

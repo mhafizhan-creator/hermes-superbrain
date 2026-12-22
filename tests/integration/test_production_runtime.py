@@ -24,12 +24,25 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 # Add gateway directory for FreeReasoningBrain imports - MUST be before hermes-agent
-GATEWAY_ROOT = r"C:\Users\User\gateway"
+GATEWAY_ROOT = os.environ.get("SUPERBRAIN_GATEWAY_ROOT")
+if not GATEWAY_ROOT:
+    # Try repo-relative, then parent dir, then home dir
+    candidates = [
+        os.path.join(REPO_ROOT, "gateway"),
+        os.path.join(os.path.dirname(REPO_ROOT), "gateway"),
+        os.path.join(os.path.expanduser("~"), "gateway"),
+    ]
+    for cand in candidates:
+        if os.path.isdir(cand):
+            GATEWAY_ROOT = cand
+            break
+    else:
+        GATEWAY_ROOT = os.path.join(REPO_ROOT, "gateway")
 if GATEWAY_ROOT not in sys.path:
     sys.path.insert(0, GATEWAY_ROOT)
 
 # Also ensure hermes-agent is in path but AFTER gateway
-HERMES_AGENT = r"C:\Users\User\AppData\Local\hermes\hermes-agent"
+HERMES_AGENT = os.environ.get("SUPERBRAIN_HERMES_AGENT_ROOT") or os.path.join(os.path.expanduser("~"), "AppData", "Local", "hermes", "hermes-agent")
 if HERMES_AGENT not in sys.path:
     sys.path.insert(1, HERMES_AGENT)  # Insert at position 1 (after gateway)
 

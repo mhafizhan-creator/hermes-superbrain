@@ -95,12 +95,15 @@ class ResultCache:
 
 class LLMClient:
     def __init__(self, base_url: str, model: str, timeout: int = 120,
-                 retries: int = 3, backoff: float = 1.0):
+                 retries: int = 3, backoff: float = 1.0,
+                 provider: str | None = None, cloud_api_key: str | None = None):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
         self.retries = retries
         self.backoff = backoff
+        self.provider = provider or "cloud"
+        self.cloud_api_key = cloud_api_key or os.getenv("CLOUD_API_KEY", "")
 
     def chat(self, messages, temperature: float = 0.2, max_tokens: int = 1500) -> str:
         last_exc: Exception | None = None
@@ -122,6 +125,13 @@ class LLMClient:
 
     def _chat_once(self, messages, temperature: float = 0.2,
                    max_tokens: int = 1500) -> str:
+        # Rate limit cloud calls (respect NVIDIA 40 RPM etc.)
+        from superbrain.ratelimit import cloud_rate_limiter, RateLimitedError
+        if not cloud_rate_limiter.wait_for_token(self.provider, tokens=1, timeout=30.0):
+            raise LLMError(f"rate limit exhausted for {self.provider}; falling back")
+        headers = {"Content-Type": "application/json"}
+        if self.cloud_api_key:
+            headers["Authorization"] = f"Bearer {self.cloud_api_key}"
         body = {
             "model": self.model,
             "messages": messages,
@@ -133,7 +143,7 @@ class LLMClient:
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
@@ -228,13 +238,18 @@ def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_id = {st["id"]: st for st in subtasks}
     ordered: list[dict[str, Any]] = []
     seen: set[str] = set()
+    visiting: set[str] = set()  # cycle detection
 
     def visit(node: str) -> None:
         if node in seen or node not in by_id:
             return
-        seen.add(node)
+        if node in visiting:
+            return  # circular dependency — break the cycle
+        visiting.add(node)
         for dep in by_id[node]["depends_on"]:
             visit(dep)
+        visiting.discard(node)
+        seen.add(node)
         ordered.append(by_id[node])
 
     for st in subtasks:
@@ -302,8 +317,11 @@ class Orchestrator:
                  timeout: int = 120, max_depth: int = 3,
                  confidence_threshold: float = 0.7, max_subtasks: int = 8,
                  retries: int = 3, backoff: float = 1.0, cache_dir: str | None = None,
-                 max_tokens_per_subtask: int | None = None):
-        self.client = LLMClient(base_url, model, timeout, retries, backoff)
+                 max_tokens_per_subtask: int | None = None,
+                 cloud_api_key: str | None = None):
+        self.client = LLMClient(base_url, model, timeout, retries, backoff,
+                                provider=None, cloud_api_key=cloud_api_key)
+        self.cloud_api_key = cloud_api_key or os.getenv("CLOUD_API_KEY", "")
         self.cache = ResultCache(cache_dir)
         self.max_depth = max_depth
         self.confidence_threshold = confidence_threshold

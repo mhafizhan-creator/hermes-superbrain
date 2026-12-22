@@ -301,7 +301,7 @@ def cache_response(prompt: str, response: str, model_used: str) -> None:
 
 
 def get_cache_stats() -> Dict[str, Any]:
-    return get_cache().stats()
+    return get_cache().get_stats()
 
 
 def clear_cache() -> None:

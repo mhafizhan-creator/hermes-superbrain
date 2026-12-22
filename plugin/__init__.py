@@ -233,13 +233,18 @@ def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_id = {st["id"]: st for st in subtasks}
     ordered: list[dict[str, Any]] = []
     seen: set[str] = set()
+    visiting: set[str] = set()  # cycle detection
 
     def visit(node: str) -> None:
         if node in seen or node not in by_id:
             return
-        seen.add(node)
+        if node in visiting:
+            return  # circular dependency — break the cycle
+        visiting.add(node)
         for dep in by_id[node]["depends_on"]:
             visit(dep)
+        visiting.discard(node)
+        seen.add(node)
         ordered.append(by_id[node])
 
     for st in subtasks:
@@ -453,8 +458,9 @@ class DecomposeEngine(ContextEngine):
             return json.dumps({"error": "decompose_issue requires a non-empty 'issue'"})
         model = str((args or {}).get("model") or _DEFAULT_MODEL)
         base_url = str((args or {}).get("base_url") or _DEFAULT_BASE_URL)
+        max_depth_val = (args or {}).get("max_depth")
         try:
-            max_depth = int((args or {}).get("max_depth") or _MAX_DEPTH)
+            max_depth = int(max_depth_val) if max_depth_val is not None else _MAX_DEPTH
         except (TypeError, ValueError):
             max_depth = _MAX_DEPTH
         try:

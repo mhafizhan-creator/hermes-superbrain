@@ -59,19 +59,6 @@ from superbrain.license_service import (
 )
 from superbrain.compression import compress_issue_v2
 
-try:
-    from src.license_service import (
-        create_license_store as _src_create_license_store,
-        hash_api_key as _src_hash_api_key,
-        validate_fingerprint as _src_validate_fingerprint,
-        bind_machine as _src_bind_machine,
-        unlock_key as _src_unlock_key,
-        MachineFingerprint as _src_MachineFingerprint,
-    )
-    LICENSE_SERVICE_AVAILABLE = True
-except Exception:
-    LICENSE_SERVICE_AVAILABLE = False
-
 logger = get_logger("superbrain.wsgi")
 
 CLOUD_PROVIDERS = {
@@ -237,15 +224,10 @@ def _call_cloud_api(provider: str, model: str, compressed_issue: str, api_key: s
 
 
 from superbrain.orchestrator import InferenceRouter, decompose_issue, solve_subtask, synthesize
-from superbrain.ratelimit import RateLimiter, TIER_LIMITS
-from superbrain.reasoning import ReasoningEngine, NEON_TOKEN_POOL, ReasoningResult, ThinkingBlock, EFFORT_GATES
 from superbrain.debate_orchestrator import DebateOrchestrator
 from superbrain.output_formatter import format_result, format_summary
 from superbrain.tool_sandbox import SandboxedTool, execute_python
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..', 'gateway'))
-from gateway.context.engine import FreeReasoningBrain
+from superbrain.fiber_toolkit import call_tool
 
 
 class FreeReasoningBrainAdapter:
@@ -471,9 +453,11 @@ class SuperbrainApp:
         import sqlite3
         try:
             conn = create_license_store()
-            cur = conn.cursor()
-            key_count = cur.execute("SELECT COUNT(*) FROM license_keys").fetchone()[0]
-            conn.close()
+            try:
+                cur = conn.cursor()
+                key_count = cur.execute("SELECT COUNT(*) FROM license_keys").fetchone()[0]
+            finally:
+                conn.close()
             data = {
                 "status": "ok",
                 "service": "superbrain-api",

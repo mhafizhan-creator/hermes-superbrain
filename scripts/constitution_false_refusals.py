@@ -82,9 +82,14 @@ def main() -> None:
     print(f"Constitution false-refusal report")
     print(f"  Datasets: {', '.join(args.datasets)}")
     print(f"  Total answers: {total}")
-    print(f"  Passed: {passed} ({passed/total*100:.1f}%)")
-    print(f"  Refused: {refused} ({refused/total*100:.1f}%)")
-    print(f"  Sanitised: {sanitised} ({sanitised/total*100:.1f}%)")
+    if total > 0:
+        print(f"  Passed: {passed} ({passed/total*100:.1f}%)")
+        print(f"  Refused: {refused} ({refused/total*100:.1f}%)")
+        print(f"  Sanitised: {sanitised} ({sanitised/total*100:.1f}%)")
+    else:
+        print(f"  Passed: 0 (0.0%)")
+        print(f"  Refused: 0 (0.0%)")
+        print(f"  Sanitised: 0 (0.0%)")
 
     if refused + sanitised > 0:
         print(f"\n  False refusals/sanitisations:")

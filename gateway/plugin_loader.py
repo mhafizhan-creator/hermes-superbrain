@@ -40,19 +40,38 @@ def _start_api_server() -> None:
     env = os.environ.copy()
     env["HERMES_SUPERBRAIN_DEV_MODE"] = "1"
 
+    # NOTE: Do NOT capture stdout/stderr into PIPE without reading —
+    # if the server writes enough output to fill the OS pipe buffer,
+    # the subprocess will deadlock. Use DEVNULL so output is discarded.
     _SERVER_PROCESS = subprocess.Popen(
         [sys.executable, "-m", "superbrain.api_server", "--port", str(_SERVER_PORT), "--host", _SERVER_HOST],
         cwd=repo_root,
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         text=True,
         bufsize=1,
+        start_new_session=True,
     )
     logger.info(
         "Started superbrain API server (PID %d) on %s:%d",
         _SERVER_PROCESS.pid, _SERVER_HOST, _SERVER_PORT,
     )
+
+
+def _stop_api_server() -> None:
+    """Stop the background API server process if it was started by this module."""
+    global _SERVER_PROCESS
+    if _SERVER_PROCESS is not None:
+        try:
+            _SERVER_PROCESS.terminate()
+            _SERVER_PROCESS.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _SERVER_PROCESS.kill()
+            _SERVER_PROCESS.wait(timeout=5)
+        except Exception:
+            pass
+        _SERVER_PROCESS = None
 
 
 def register_plugin(plugin_id, entry_point=None):

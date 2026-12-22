@@ -89,8 +89,8 @@ def check_circuit_breaker():
 
 def compute_rps() -> tuple:
     """Compute approximate RPS from last 5 seconds of history"""
-    now = time.time()
-    cutoff = now - 5
+    now = time.time() * 1000  # milliseconds to match t.ts
+    cutoff = now - 5000  # 5 seconds in milliseconds
     recent = [t for t in history if t.ts >= cutoff]
     if not recent:
         return 0.0, 0.0

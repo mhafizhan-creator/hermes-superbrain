@@ -65,6 +65,10 @@ class LoadBalancerEngine(ContextEngine):
     RATE_LIMIT_LOCAL_DURATION = 30.0
     _rate_limit_local_until: float = 0.0
 
+    # Rate limit backoff settings (used on 429 responses)
+    RATE_LIMIT_BASE_BACKOFF = 1.0
+    RATE_LIMIT_MAX_BACKOFF = 30.0
+
     CONFIDENCE_THRESHOLD = 0.70
 
     METRICS_PUSH_INTERVAL = 2.0
@@ -322,14 +326,17 @@ class LoadBalancerEngine(ContextEngine):
             "stream": False
         }
         if system_prompt:
-            messages.insert(0, {"role": "system", "content": system_prompt})
+            payload["messages"].insert(0, {"role": "system", "content": system_prompt})
         start = time.monotonic()
         try:
             r = requests.post(self.LOCAL_ENDPOINT, json=payload, timeout=60)
             latency = time.monotonic() - start
             r.raise_for_status()
             data = r.json()
-            content = data["choices"][0]["message"]["content"]
+            choices = data.get("choices") or []
+            if not choices:
+                return json.dumps({"error": "local model returned no choices"})
+            content = choices[0]["message"]["content"]
             tokens = data.get("usage", {}).get("total_tokens", 0)
             self._record_stats("local", latency, tokens, success=True)
             return json.dumps({
@@ -410,7 +417,11 @@ class LoadBalancerEngine(ContextEngine):
 
                 r.raise_for_status()
                 data = r.json()
-                content = data["choices"][0]["message"]["content"]
+                choices = data.get("choices") or []
+                if not choices:
+                    return self._fallback_to_local(prompt, temperature, max_tokens,
+                                                   "no_choices")
+                content = choices[0]["message"]["content"]
                 tokens = data.get("usage", {}).get("total_tokens", 0)
                 cost = (tokens / 1000) * self.COST_PER_1K_TOKENS["cloud"]
                 self._record_stats("cloud", latency, tokens, success=True, cost=cost)
@@ -475,7 +486,7 @@ class LoadBalancerEngine(ContextEngine):
     def _check_confidence(self, prompt: str, content: str) -> float:
         if not content or not content.strip():
             return 0.0
-        local_content = content.lower()
+        content_lower = content.lower()
         words = content_lower.split()
         if not words:
             return 0.0

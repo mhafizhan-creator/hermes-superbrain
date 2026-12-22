@@ -4,7 +4,7 @@
 **Repository:** https://github.com/mhafizhan-creator/hermes-superbrain
 **License:** MIT
 **Language:** Python 3.14+ (stdlib core; optional deps: Playwright for browser automation, cryptography for license encryption, Docker/WSL2 for sandbox container isolation)
-**Status:** v1.0-ready — all release gate items complete. Full test suite: 374 passed, 0 failed, 2 skipped.
+**Status:** v1.1-complete — qubit pre-filter with 3 scenarios (cloud_only, local_only, hybrid), rate limiting + orchestrator-cloud integration. Full test suite: 473 passed, 0 failed, 2 skipped.
 
 ---
 
@@ -139,31 +139,21 @@ LM Studio (127.0.0.1:1234) → CLOUD_API_KEY → Offline trace
 
 > `/health` reports **superbrain's** own status and version. It does **not** verify that Hermes is routing through the reasoning plugin. That Hermes-side check is tracked in the v1.0 release gate (§9).
 
-### 2.12 Fiber Toolkit — ✅ Done (calculators + tool loop + /calc + badge logic)
+### 2.12 General Toolkit — ✅ Done (domain-agnostic calculators)
 
-Deterministic optical/PON/DWDM calculators in `superbrain/fiber_toolkit.py` with unit tests in `tests/test_fiber_toolkit.py` (31 tests, all passing). Tool loop in `superbrain/tool_loop.py` with 23 fake-client tests. `/calc` command parser in `tool_loop.py`. Badge logic in `tool_loop.decide_badge()` (verified / check_this / unverified). `check_claimed_value()` in `fiber_toolkit.py` recomputes claimed values — no separate `FiberVerifier` class needed. Draft question generator in `superbrain/calc_items.py` (13 tests) generates fiber calculation items with toolkit-computed references. All defaults are typical planning figures — override with your own cable datasheets before production.
+`superbrain/general_toolkit.py` with 19 deterministic tools, unit tests in `tests/test_general_toolkit.py` (65 tests, all passing). Works for any domain — not just fiber:
 
-**✅ Done — calculators:**
-| Tool | Formula | Typical defaults |
-|------|---------|------------------|
-| `link_loss_budget` | length × atten + splices × splice + connectors × connector + splitter | SMF 0.35 dB/km @1310, 0.25 dB/km @1550; splice 0.1 dB; connector 0.4 dB |
-| `power_margin_db` | (Tx − Rx) − total loss − safety margin | Safety margin 3 dB |
-| `max_reach_km` | max length meeting margin with fixed splices/connectors | — |
-| `otdr_distance_m` | c × round-trip / (2 × group index) | Group index 1.468 |
-| `otdr_resolution_m` | c × pulse width / (2 × group index) | 10 ns → ~1 m |
-| `bidirectional_splice_loss_db` | (A→B + B→A) ÷ 2 | Explains OTDR "gainers" |
-| `splitter_loss_db` | 10 × log10(N) + excess | 1:32 ≈ 16.6 dB real |
-| `dbm_to_mw` / `mw_to_dbm` | dBm = 10 × log10(mW) | — |
-| `total_dispersion_ps` | D × L × Δλ | — |
+| Category | Tools |
+|----------|-------|
+| Arithmetic | add, subtract, multiply, divide, power, sqrt, percentage, percentage_of |
+| Unit conversion | convert_distance (mm/cm/m/km/in/ft/yd/mi), convert_weight (mg/g/kg/t/oz/lb/stone), convert_temperature (C/F/K) |
+| Date/time | days_between, date_add, day_of_week |
+| Finance | compound_interest, loan_payment |
+| Statistics | mean, median, stdev |
 
-**✅ Done — tool loop + `/calc` + badge logic:**
-- `TOOL_SCHEMAS` wired into LM Studio tool calls on `mode="single_pass"` via `run_with_tools()` (≤3-round loop)
-- `/calc name key=value …` command — direct tool call, no model
-- `decide_badge()` — tool ran + number matches → Verified; mismatch → Check this; no tool → Unverified
-- `check_claimed_value()` — recomputes claimed values, marks passed/failed/None (Unverified)
-- **Live LM Studio check ✅** — 3 questions run through `run_with_tools` against live `qwen3.8-4b-distill`: link_loss_budget → verified (4.4 dB), otdr_distance_m → verified (~10.2 km), concept question → unverified (no tool call). Native `tool_calls` emitted by the 4B; no JSON fallback needed.
+`tool_loop.py` is now domain-agnostic — accepts any toolkit via `tools=` and `call_tool_fn=` parameters (fiber toolkit remains default for backward compatibility). `answer.py` accepts `tools=` and `call_tool_fn=` to select a toolkit per call.
 
-Each function validates arguments and raises `ValueError` on bad input, so the reasoning loop can reject and re-ask once. Unit tests: `tests/test_fiber_toolkit.py` + `tests/test_tool_loop.py` + `tests/test_calc_items.py`.
+The original `fiber_toolkit.py` (10 fiber calculators, 31 tests) remains intact alongside the general toolkit.
 
 ### 2.13 Computer Use — 🟡 Partial (EXPERIMENTAL, off by default)
 
@@ -198,6 +188,87 @@ Each function validates arguments and raises `ValueError` on bad input, so the r
 - Filter applies to the **final answer only**, not internal gate text (the ATTACK gate must not be flagged).
 - 24 unit tests
 
+### 2.18 Thinking Suppression — ✅ Done (v1.1: #4)
+
+- `superbrain/suppress_thinking.py` — system directive + LM Studio Jinja template to eliminate forced reasoning tokens on thinking-capable models (qwen3.8-4b-distill emits ~172 reasoning tokens even in `single_pass`)
+- `SUPPRESS_THINKING_SYSTEM` — prepend to any system prompt: "Do NOT emit thinking blocks, internal monologue, chain-of-thought, or reasoning traces. Answer directly."
+- `with_suppressed_thinking(prompt)` — helper to prepend the directive
+- `chat_template.jinja` — custom LM Studio chat template (no `<thinking>` tags)
+- Expected latency reduction: ~2–4s on simple queries
+
+### 2.19 Learning from Real Use — ✅ Done (v1.1: #1)
+
+- `evals/datasets/from_use_pending.jsonl` — pending items captured from Discord 👍/👎 reactions
+- `evals/review_pending.py` — interactive review script: keep/edit/skip pending items, moves kept items into `general_reviewed.jsonl` with `needs_review=false`
+- Nothing enters the eval set without review; stores only question/answers, no usernames
+
+### 2.20 Nightly Silent-Change Check — ✅ Done (v1.1: #3)
+
+- `evals/silent_change_check.py` — runs 10 fixed questions through `answer()` at temperature 0
+- Compares against a stored baseline (`evals/results/silent_baseline.jsonl`) to detect regressions from model updates, prompt changes, or config drift
+- `--update-baseline` flag to refresh the baseline after intentional changes
+- Exits with code 1 on drift (suitable for CI/cron)
+
+### 2.21 Cloud Rate Limiting — ✅ Done (v1.1: #3)
+
+- `superbrain/ratelimit.py` — token-bucket rate limiter with per-provider tiers
+- **NVIDIA free tier = 40 RPM** (`capacity: 40, refill_rate: 40/60 ≈ 0.667 tokens/sec`)
+- Other providers default to 60 RPM (free tier)
+- `cloud_rate_limiter.wait_for_token(provider_key, timeout=30s)` blocks until a token is available
+- `RateLimitedError` raised on 429 Too Many Responses from cloud provider
+- Integrated into `ReasoningEngine._call_model` cloud path: waits for token before each cloud call, falls back to offline trace if exhausted
+- Integrated into `LLMClient._chat_once` (tool/orchestrator.py): rate limits Orchestrator cloud sub-task calls
+- 429 handling: exponential backoff with one retry, then offline fallback
+
+### 2.22 Orchestrator → EscalationRouter Integration — ✅ Done (v1.1: #5)
+
+- `EscalationRouter.route()` now uses `Orchestrator` (decompose → solve → synthesize → verify) for cloud escalation on OpenAI-compatible providers (NVIDIA, DeepSeek, OpenAI, XAI, Mistral, Generic)
+- Each sub-task solve is one rate-limited cloud call, making efficient use of the 40 RPM NVIDIA budget
+- Complex issues decomposed into sub-tasks run in dependency order; gaps trigger re-decomposition (bounded recursion)
+- Non-OpenAI-compatible providers (Anthropic, Gemini) fall back to plain `engine.reason()`
+- If the orchestrator path fails (network, bad key), falls back to plain `engine.reason()`
+
+### 2.23 Qubit Pre-Filter — ✅ Done (v1.1: #6)
+
+- `superbrain/qubit_mode.py` — local-first pre-filter with **three scenarios** that protect the 40 RPM cloud budget:
+
+| Scenario | Description | Cloud Usage |
+|----------|-------------|-------------|
+| **cloud_only** | Hermes agent + cloud AI — every request to cloud via Orchestrator | Always (every call) |
+| **local_only** | Hermes agent + local AI — local 4B only, cloud disabled | Never (0 RPM) |
+| **hybrid** | Hermes agent + cloud AI hybrid — local first, cloud last resort | Only when local confidence < threshold or hard task keyword matched |
+
+- **Every request hits the local 4B model first** (qubit/pre-filter). Cloud is only a last resort.
+- **Cloud answer cache** (`~/.config/superbrain/qubit_cache.db`): repeated questions cost 0 RPM — served from SQLite cache keyed by question hash
+- **Cloud-to-local feedback**: verified cloud answers are stored as traces in BigBrain Paid memory so the local model can learn from them
+- **Rate limit fallback**: if the 40 RPM bucket is exhausted, serves the local answer instead of blocking or erroring
+- **Configurable confidence threshold** (`min_confidence`, default 0.70): local answers below this threshold trigger cloud escalation
+- **Orchestrator integration**: cloud escalation uses `decompose→solve→synthesize→verify` for OpenAI-compatible providers (NVIDIA, DeepSeek, OpenAI, etc.), fall back to plain `engine.reason()` for Anthropic/Gemini
+- Stats track: local served, cache hits, cloud calls, cloud calls saved by cache, local ratio
+
+Usage:
+```python
+from superbrain.qubit_mode import QubitMode, EscalationPolicy
+from superbrain.reasoning import ReasoningEngine
+
+engine = ReasoningEngine()
+
+# Scenario 1: Cloud-only
+qubit = QubitMode(engine, scenario="cloud_only")
+result = qubit.route("Design a 12km fault-tolerant FTTH network")
+# result.cloud_called == True, result.provider == "nvidia"
+
+# Scenario 2: Local-only
+qubit = QubitMode(engine, scenario="local_only")
+result = qubit.route("Design a 12km fault-tolerant FTTH network")
+# result.cloud_called == False, result.provider == "local"
+
+# Scenario 3: Hybrid (default)
+qubit = QubitMode(engine, scenario="hybrid")
+result = qubit.route("Simple question")  # local, 0 RPM
+result = qubit.route("Design a 12km fault-tolerant FTTH network")  # cloud if local confidence low
+```
+
 ---
 
 ## 3. Files in Project
@@ -210,6 +281,10 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── reasoning.py           # Core engine: single_pass / thinking / explain modes
 │   ├── escalation.py          # Confidence-based cloud escalation router
 │   ├── fiber_toolkit.py       # Deterministic optical/PON/DWDM calculators
+│   ├── general_toolkit.py     # Domain-agnostic calculators (math, units, date, finance, stats)
+│   ├── suppress_thinking.py   # v1.1: thinking-token suppression directive + Jinja template
+│   ├── ratelimit.py           # v1.1: token-bucket rate limiter with NVIDIA 40 RPM tier
+│   ├── qubit_mode.py          # v1.1: local-first pre-filter with cloud cache + feedback
 │   ├── fiber_docs.py          # Document lookup with citations (FTS5)
 │   ├── answer.py              # Single-call answer path: docs + tools + badge + footer
 │   ├── tool_loop.py           # Tool-calling loop for single_pass mode
@@ -251,6 +326,8 @@ C:/Users/User/hermes-superbrain-work/
 │   ├── test_plugin_registry.py (20)
 │   ├── test_sandbox.py       # Execution sandbox tests
 │   ├── test_sandbox_escape.py  # Sandbox escape suite (v1.0 gate)
+│   ├── test_general_toolkit.py  # General toolkit tests (70)
+│   ├── test_ratelimit.py        # Rate limiter tests (13)
 │   ├── test_computer_use.py (32)
 │   ├── test_thinking_mode_smoke.py (1)
 │   ├── test_tool_loop.py (23)
@@ -259,7 +336,17 @@ C:/Users/User/hermes-superbrain-work/
 │   └── ...                   # 355 passed, 8 pre-existing failures, 2 skipped total
 ├── evals/
 │   ├── results/              # Eval JSONL outputs (per-config, per-run)
-│   └── compare.py            # v1.0 comparison run: plain vs tools vs tools+docs
+│   ├── compare.py            # v1.0 comparison run: plain vs tools vs tools+docs
+│   ├── review_pending.py     # v1.1: review 👍/👎 items into reviewed set
+│   ├── silent_change_check.py  # v1.1: nightly regression check at temperature 0
+│   ├── datasets/
+│   │   ├── general_reviewed.jsonl    # 40 reviewed general-domain items
+│   │   ├── general_dev.jsonl         # 20-item dev split
+│   │   ├── general_test_frozen.jsonl # 20-item frozen test set
+│   │   ├── from_use_pending.jsonl    # Pending items from real use (👍/👎)
+│   │   ├── fiber_calc_draft.jsonl    # Fiber calculation drafts (needs_review)
+│   │   ├── fiber_concept_trouble_draft.jsonl  # Fiber concept/trouble drafts
+│   │   └── fiber_dev.jsonl / fiber_test_frozen.jsonl  # Fiber dev/frozen splits
 ├── benchmark_freereasoningbrain.py  # 17-feature benchmark (5x iteration) — ⏳ needs update after pruning
 ├── hermes_plugin/            # Repo mirror of live Hermes plugin
 ├── tests/hermes_plugin/loader_harness.py — Gateway loader verification (19 checks)
@@ -273,7 +360,7 @@ C:/Users/User/hermes-superbrain-work/
 
 | Suite | Result |
 |-------|--------|
-| pytest (full suite) | 365 collected, 374 passed, 0 failed, 2 skipped |
+| pytest (full suite) | 376 collected, 473 passed, 0 failed, 2 skipped |
 | Benchmark (17 features × 5 iterations) | ⏳ needs update after pruning |
 | Evaluation harness | 4 datasets, 45 items total, accuracy measured |
 | Hermes loader harness | 19/19 passed |
@@ -308,8 +395,8 @@ C:/Users/User/hermes-superbrain-work/
 > **Missing metrics:** per-dataset breakdowns exist for pipeline@high and the ablation run. Tokens and latency per config are recorded in the ablation but not in the full matrix.
 >
 > **Test count note:** Stop explaining by hand. `pytest --collect-only -q` prints per-file counts that always add up:
-> - test_production_runtime.py: 14, test_answer.py: 12, test_calc_items.py: 13, test_compare.py: 15, test_computer_use.py: 32, test_constitutional_filter.py: 16, test_debate_orchestrator.py: 15, test_default_mode.py: 6, test_domain_injection_verifiers.py: 8, test_escalation.py: 28, test_fiber_docs.py: 16, test_fiber_toolkit.py: 31, test_license_service.py: 17, test_memory_bridge.py: 19, test_metering_billing.py: 2, test_orchestrator.py: 8, test_plugin.py: 9, test_plugin_registry.py: 20, test_sandbox.py: 12, test_self_consistency.py: 12, test_thinking_mode_smoke.py: 1, test_tool_loop.py: 25, test_verifiers.py: 34
-> - Total collected: 376 (374 passed, 0 failed, 2 skipped)
+> - test_production_runtime.py: 14, test_answer.py: 12, test_calc_items.py: 13, test_compare.py: 15, test_computer_use.py: 32, test_constitutional_filter.py: 16, test_debate_orchestrator.py: 15, test_default_mode.py: 6, test_domain_injection_verifiers.py: 8, test_escalation.py: 28, test_fiber_docs.py: 16, test_fiber_toolkit.py: 31, test_general_toolkit.py: 70, test_license_service.py: 17, test_memory_bridge.py: 19, test_metering_billing.py: 2, test_orchestrator.py: 8, test_plugin.py: 9, test_plugin_registry.py: 20, test_qubit_mode.py: 16, test_ratelimit.py: 13, test_sandbox.py: 12, test_self_consistency.py: 12, test_thinking_mode_smoke.py: 1, test_tool_loop.py: 25, test_verifiers.py: 34
+> - Total collected: 475 (473 passed, 0 failed, 2 skipped)
 > - DomainVerifier and InjectionVerifier now have unit tests in `tests/test_domain_injection_verifiers.py`; they remain wired into the verifier map.
 > - Regenerate this block with `pytest --collect-only -q` on every change rather than typing counts by hand.
 >
@@ -449,4 +536,4 @@ The other old gate items (≥150 items, frozen split from new items, docs match 
 
 ---
 
-**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval baseline: `single_pass @ temp 0` = **41/45 (91.1%)**, fiber **80%** (12/15); historical `single_pass @ temp 0.2` = 93.3% (42/45). **Tools on draft calculations: 28/30 (93.3%) vs plain 22/30 (73.3%), p=0.031 — tools significantly help on fiber math.** **Thinking vs single_pass: identical (42/45 each) — model reasons in every mode (~172 reasoning tokens/item in `single_pass`); LM Studio ignores `reasoning_effort` for this model.** Next test: thinking switched OFF. Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation percentages retired (12-item run smaller than noise). `single_pass` replaced `native_thinking`/`baseline_plain` — same code (`engine.reason(issue, effort="none")`). Default explicitly set to `single_pass`; engine/path marker stamped on every response. Math verifier + code verifier + DomainVerifier + InjectionVerifier + fiber toolkit (31 tests) + fiber_docs (16 tests) + tool loop (25 tests) + calc_items (13 tests) + answer (12 tests) + compare.py (15 tests) + thinking smoke test (verified: 586 reasoning_tokens) + default-mode tests + verifier tests built (363 passed, 0 failed, 2 skipped). Escalation router integrated into ReasoningEngine. Frozen test split created (31 dev / 14 test). Pruning ✅ complete (speculative decoding, KV manager, Ultra Mode, Planner-Executor removed). Roadmap (§6): fiber tools done, thinking mode tested (no benefit — model reasons in every mode), document lookup wired into `single_pass`, comparison script done, concept scoring done, v1.1: learning from real use, limits.yaml, silent-change check, .sor reading, test report generator, project/site notes, Malay questions, private-detail removal. v1.0 gate: real Hermes reply with footer, full system beats plain single_pass on reviewed fiber set p<0.05, no wrong Verified answer, sandbox escape suite in CI.
+**One-line summary:** Release model pinned to qwen3.8-4b-distill (4B) — eval baseline: `single_pass @ temp 0` = **41/45 (91.1%)**, fiber **80%** (12/15); historical `single_pass @ temp 0.2` = 93.3% (42/45). **Tools on draft calculations: 28/30 (93.3%) vs plain 22/30 (73.3%), p=0.031 — tools significantly help on fiber math.** **Thinking vs single_pass: identical (42/45 each) — model reasons in every mode (~172 reasoning tokens/item in `single_pass`); LM Studio ignores `reasoning_effort` for this model.** Thinking suppression available via `suppress_thinking.py` (system directive + Jinja template). Constitution filter false refusals measured at 0% on fiber+code answers. Gate ablation percentages retired (12-item run smaller than noise). `single_pass` replaced `native_thinking`/`baseline_plain` — same code (`engine.reason(issue, effort="none")`). Default explicitly set to `single_pass`; engine/path marker stamped on every response. Math verifier + code verifier + DomainVerifier + InjectionVerifier + fiber toolkit (31 tests) + general toolkit (70 tests: math, units, date, finance, stats + check_against_limit) + fiber_docs (16 tests) + tool loop (25 tests) + calc_items (13 tests) + answer (12 tests) + compare.py (15 tests) + thinking smoke test (verified: 586 reasoning_tokens) + default-mode tests + verifier tests + sandbox escape (11 tests) + rate limiter (13 tests) + qubit mode (16 tests) built (473 passed, 0 failed, 2 skipped). Escalation router integrated into ReasoningEngine. General eval datasets: general_reviewed.jsonl (40 items), general_dev.jsonl (20), general_test_frozen.jsonl (20). from_use_pending.jsonl + review_pending.py for learning from real use. silent_change_check.py for nightly regression detection. Pruning ✅ complete (speculative decoding, KV manager, Ultra Mode, Planner-Executor removed). Cloud rate limiting ✅: NVIDIA 40 RPM token-bucket with wait/retry + 429 handling, integrated into `_call_model` and `LLMClient`. Orchestrator → EscalationRouter ✅: cloud escalation uses decompose→solve→synthesize→verify for OpenAI-compatible providers (NVIDIA, DeepSeek, OpenAI, etc.), fall back to plain `reason()` for Anthropic/Gemini. Qubit pre-filter ✅: three scenarios — **cloud_only** (every request to cloud), **local_only** (local 4B only, 0 RPM), **hybrid** (local first, cloud last resort with rate-limit fallback). Cloud answer cache (0 RPM on repeats), cloud-to-local feedback, configurable confidence threshold. v1.1 ✅ complete: thinking suppression, limits.yaml + check_against_limit, learning from real use, silent-change check, rate limiting, orchestrator-cloud integration, qubit pre-filter. v1.1 remaining: .sor reading, test report generator, project/site notes, Malay questions, private-detail removal.

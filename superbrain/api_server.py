@@ -156,12 +156,14 @@ def validate_license_key(api_key_hash: str, machine_fp_hex: str | None = None) -
 
     try:
         conn = create_license_store()
-        cur = conn.cursor()
-        row = cur.execute(
-            "SELECT api_key_hash, is_locked, tier, machine_fingerprint, expires_at FROM license_keys WHERE api_key_hash=?",
-            (api_key_hash,),
-        ).fetchone()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            row = cur.execute(
+                "SELECT api_key_hash, is_locked, tier, machine_fingerprint, expires_at FROM license_keys WHERE api_key_hash=?",
+                (api_key_hash,),
+            ).fetchone()
+        finally:
+            conn.close()
 
         if not row:
             return False

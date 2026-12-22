@@ -95,6 +95,7 @@ from superbrain.verifiers import get_verifier, VerifierResult
 from superbrain.fiber_toolkit import TOOL_SCHEMAS, call_tool, check_claimed_value
 from superbrain import fiber_docs, answer as answer_mod
 from superbrain.tool_loop import LMStudioClient
+from superbrain.ratelimit import RateLimitedError, cloud_rate_limiter
 
 if TYPE_CHECKING:
     from superbrain.escalation import EscalationRouter
@@ -630,6 +631,7 @@ class ReasoningEngine:
         model: str | None = None,
         cloud_api_key: str | None = None,
         provider: str | None = None,
+        force_cloud: bool = False,
         prev_signature: str = "",
         tools: list[dict] | None = None,
         token_budget_total: int = NEON_TOKEN_POOL,
@@ -774,7 +776,8 @@ class ReasoningEngine:
                 ]
                 try:
                     output, _tc, gate_provider, _model_id = self._call_model(
-                        messages, model, cloud_api_key, temperature=temperature
+                        messages, model, cloud_api_key, temperature=temperature,
+                        force_cloud=force_cloud,
                     )
                     provider = gate_provider
                 except Exception as exc:
@@ -828,7 +831,8 @@ class ReasoningEngine:
                 ]
                 try:
                     output, _tc, gate_provider, _model_id = self._call_model(
-                        messages, model, cloud_api_key, temperature=temperature
+                        messages, model, cloud_api_key, temperature=temperature,
+                        force_cloud=force_cloud,
                     )
                     provider = gate_provider
                 except Exception as exc:
@@ -858,7 +862,8 @@ class ReasoningEngine:
                     ]
                     try:
                         refined, _tc, gate_provider, _model_id = self._call_model(
-                            refine_messages, model, cloud_api_key, temperature=temperature
+                            refine_messages, model, cloud_api_key, temperature=temperature,
+                            force_cloud=force_cloud,
                         )
                         provider = gate_provider
                     except Exception:
@@ -1029,11 +1034,13 @@ class ReasoningEngine:
                 est_tokens=total_tokens,
             )
             if decision.escalated:
-                # Cloud pass: single reason() call through cloud provider
+                # Cloud pass: single reason() call through cloud provider.
+                # force_cloud=True skips the local attempt in _call_model.
                 cloud = self.reason(
                     issue,
                     effort=effort_key,
                     provider="cloud",
+                    force_cloud=True,
                     model=self.cloud_provider or "cloud",
                 )
                 return ReasoningResult(
@@ -1100,7 +1107,6 @@ class ReasoningEngine:
                 verified=verified,
             )
         except Exception:
-            logger.debug("Memory bridge save skipped (BigBrain unavailable)")
             logger.debug("Memory bridge save skipped (BigBrain unavailable)")
 
         return ReasoningResult(
@@ -1243,26 +1249,45 @@ class ReasoningEngine:
 
     # ---------------------------------------------------------------- model calls
 
-    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None, temperature: float = 0.2, reasoning_effort: str | None = None, tools: list[dict] | None = None) -> tuple[str, list[dict], str, str]:
+    def _call_model(self, messages: list[dict[str, str]], model: str, cloud_api_key: str | None, temperature: float = 0.2, reasoning_effort: str | None = None, tools: list[dict] | None = None, force_cloud: bool = False) -> tuple[str, list[dict], str, str]:
         """Local LM Studio first, cloud fallback, offline trace last.
 
         Returns (output_text, tool_calls, provider, model_id) where provider is one of local/cloud/offline.
+        When force_cloud=True, skips the local attempt and goes straight to cloud.
         """
         if reasoning_effort is None:
             reasoning_effort = getattr(self, "_reasoning_effort", None)
         if self._offline_only:
             return self._offline_reason(messages), [], "offline", self.model
 
-        try:
-            content, tc, model_id = self._local_chat(messages, temperature, reasoning_effort=reasoning_effort, tools=tools)
-            return content, tc, "local", model_id
-        except Exception as exc:
-            logger.debug("local model unreachable (%s); trying cloud", exc)
+        # When force_cloud is set, skip local and go straight to cloud
+        if not force_cloud:
+            try:
+                content, tc, model_id = self._local_chat(messages, temperature, reasoning_effort=reasoning_effort, tools=tools)
+                return content, tc, "local", model_id
+            except Exception as exc:
+                logger.debug("local model unreachable (%s); trying cloud", exc)
+        else:
+            logger.debug("force_cloud=True; skipping local attempt")
         key = cloud_api_key or os.getenv("CLOUD_API_KEY", "")
         if key:
+            # Rate limit cloud calls (NVIDIA free tier = 40 RPM)
+            provider_key = self.cloud_provider or "cloud"
+            if not cloud_rate_limiter.wait_for_token(provider_key, tokens=1, timeout=30.0):
+                logger.warning("cloud rate limit exhausted for %s; falling back to offline", provider_key)
+                return self._offline_reason(messages), [], "offline", self.model
             try:
                 cloud_content = self._cloud_chat(messages, model, key, temperature)
                 return cloud_content, [], "cloud", model
+            except RateLimitedError:
+                # 429 hit despite pre-check: wait and retry once
+                import time as _t
+                _t.sleep(5.0)
+                try:
+                    cloud_content = self._cloud_chat(messages, model, key, temperature)
+                    return cloud_content, [], "cloud", model
+                except Exception as exc2:
+                    logger.debug("cloud model retry failed (%s); offline trace", exc2)
             except Exception as exc:
                 logger.debug("cloud model failed (%s); offline trace", exc)
         return self._offline_reason(messages), [], "offline", self.model
@@ -1319,9 +1344,9 @@ class ReasoningEngine:
     def _cloud_chat(self, messages: list[dict[str, str]], model: str, api_key: str, temperature: float = 0.2) -> str:
         """Cloud chat with retry/backoff so transient 429/5xx don't abort later gates."""
         prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
-        url = _CLOUD_URLS[self.cloud_provider]
+        url_template = _CLOUD_URLS[self.cloud_provider]
         if self.cloud_provider == "gemini":
-            url = f"{url}?key={api_key}"
+            url = url_template.format(model=model) + f"?key={api_key}"
             headers = {"Content-Type": "application/json"}
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
@@ -1359,6 +1384,14 @@ class ReasoningEngine:
                     return payload_out.get("text", "") or ""
                 choices = payload_out.get("choices") or []
                 return ((choices[0].get("message") or {}).get("content", "") if choices else "") or ""
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429:
+                    # Rate limited by provider — raise RateLimitedError for caller to handle
+                    raise RateLimitedError(f"cloud provider {self.cloud_provider} returned 429 Too Many Requests")
+                last_exc = exc
+                if attempt < 3:
+                    import time as _t
+                    _t.sleep(2.0 * attempt)
             except Exception as exc:
                 last_exc = exc
                 if attempt < 3:

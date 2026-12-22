@@ -1,0 +1,16 @@
+# Pending eval items captured from real use (Discord 👍/👎 reactions)
+# Format: one JSON object per line
+# Fields:
+#   id: unique id (auto-generated, e.g. from_use_YYYYMMDD_NNN)
+#   dataset: "general" (or domain-specific)
+#   type: "calculation" | "concept" | "troubleshooting" | "reasoning" | "faq"
+#   question: the original question
+#   model_answer: what the system answered
+#   correct_answer: your correction (filled in after 👎 follow-up)
+#   badge: the badge the system gave (🟢 Verified / 🔴 Check this / ⚪ Unverified)
+#   path: engine=reasoning path=<mode>
+#   needs_review: true (must be reviewed before entering the evaluated set)
+#   source: "discord" (never store usernames or other people's messages)
+#   captured_at: ISO timestamp when captured
+
+{"id": "from_use_20261221_001", "dataset": "general", "type": "calculation", "question": "What is 15% of 240?", "model_answer": "36", "correct_answer": null, "badge": "unverified", "path": "engine=reasoning path=single_pass model=qwen3.8-4b-distill temp=0", "needs_review": true, "source": "discord", "captured_at": "2026-12-21T09:00:00Z"}

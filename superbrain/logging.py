@@ -67,7 +67,7 @@ class RequestIdFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         if not hasattr(record, "request_id"):
-            record.request_id = getattr(_request_ctx, "id", "-")
+            record.request_id = _request_ctx.get("id", "-")
         return True
 
 

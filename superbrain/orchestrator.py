@@ -12,6 +12,7 @@ import json as _json
 import logging
 import os
 import time
+from typing import Any
 
 
 logger = logging.getLogger(__name__)
@@ -48,10 +49,13 @@ class InferenceRouter:
                     timeout=120,
                 )
                 if resp.status_code == 200:
-                    return True, {"final_answer": resp.json().get("choices", [{}])[0].get("message", {}).get("content", ""), "route": "local"}
+                    choices = resp.json().get("choices") or []
+                    if not choices:
+                        return True, {"final_answer": "", "route": "local"}
+                    return True, {"final_answer": choices[0].get("message", {}).get("content", ""), "route": "local"}
             except Exception as e:
                 logger.debug(f"[Router] local model failed (will fallback): {e}")
-        cache_key = hashlib.sha256(issue.lower().strip()[:64].encode()).hexdigest() if not isinstance(hashlib.sha256(issue.lower().strip()[:64].encode()), bytes) else str(hashlib.sha256(issue.lower().strip()[:64].encode()))
+        cache_key = hashlib.sha256(issue.lower().strip()[:64].encode()).hexdigest()
         if _cache.get(cache_key) is not None:
             return True, {"final_answer": _cache[cache_key], "route": "cached"}
         logger.debug(f"[Router] routing to {os.getenv('HERMES_SUPERBRAIN_CLOUD_PROVIDER', 'azure')} for decompose")
@@ -79,7 +83,30 @@ class ResultCache:
 
     def set(self, key: str, value):
         import time as _t
-        self._cache[self._hash(key)] = (value, os.time() + self._ttl, _t.monotonic())
+        self._cache[self._hash(key)] = (value, time.time() + self._ttl, _t.monotonic())
+
+
+def _topological_sort(subtasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_id = {st["id"]: st for st in subtasks}
+    ordered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    visiting: set[str] = set()  # cycle detection
+
+    def visit(node: str) -> None:
+        if node in seen or node not in by_id:
+            return
+        if node in visiting:
+            return  # circular dependency — break the cycle
+        visiting.add(node)
+        for dep in by_id[node]["depends_on"]:
+            visit(dep)
+        visiting.discard(node)
+        seen.add(node)
+        ordered.append(by_id[node])
+
+    for st in subtasks:
+        visit(st["id"])
+    return ordered
 
 
 def decompose_issue(client, issue, max_subtasks=8):

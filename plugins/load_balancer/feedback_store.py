@@ -31,9 +31,9 @@ class FeedbackStore:
                     response_text TEXT,
                     user_rating INTEGER,  -- 1 = up, -1 = down, 0 = no rating
                     consensus_score REAL,
-                    cloud_score: float = 0.0,
-                    auto_score: float = 0.0,  # Auto-calculated score
-                    split: str = "",  # e.g. "cloud_90_local_10"
+                    cloud_score REAL DEFAULT 0.0,
+                    auto_score REAL DEFAULT 0.0,
+                    split TEXT DEFAULT "",
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_timestamp ON feedback(timestamp)")
@@ -138,8 +138,8 @@ def get_feedback_store() -> FeedbackStore:
     global _feedback_store
     with _feedback_lock:
         if _feedback_store is None:
-            _cache_instance = FeedbackStore()
-        return _cache_instance
+            _feedback_store = FeedbackStore()
+        return _feedback_store
 
 
 def record_feedback(
@@ -155,7 +155,7 @@ def record_feedback(
     split: str = "cloud_90_local_10",
 ) -> int:
     """Record feedback for a response."""
-    return get_feedback_store().route_request(
+    return get_feedback_store().record_feedback(
         prompt=prompt,
         task_type=task_type,
         model_used=model_used,

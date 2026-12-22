@@ -221,8 +221,16 @@ def _decode_jwt(token: str, secret: str) -> dict[str, Any]:
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
     import base64
-    actual_sig = base64.urlsafe_b64decode(sig_b64 + "==")
+    # Add correct base64url padding: length must be a multiple of 4
+    padding = 4 - len(sig_b64) % 4
+    if padding != 4:
+        sig_b64 += "=" * padding
+    actual_sig = base64.urlsafe_b64decode(sig_b64)
     if not hmac.compare_digest(expected_sig, actual_sig):
         raise ValueError("invalid signature")
     import json as _json
-    return _json.loads(base64.urlsafe_b64decode(payload_b64 + "==").decode("utf-8"))
+    # Add correct base64url padding: length must be a multiple of 4
+    padding = 4 - len(payload_b64) % 4
+    if padding != 4:
+        payload_b64 += "=" * padding
+    return _json.loads(base64.urlsafe_b64decode(payload_b64).decode("utf-8"))

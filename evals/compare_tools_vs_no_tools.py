@@ -12,6 +12,14 @@ import sys
 import time
 from pathlib import Path
 
+
+def _safe_div(a: float, b: float) -> float:
+    return a / b if b else 0.0
+
+
+def _safe_pct(a: float, b: float) -> float:
+    return a / b * 100 if b else 0.0
+
 sys.path.insert(0, str(Path(__file__).parent))
 
 from superbrain.tool_loop import run_with_tools, run_plain, LMStudioClient
@@ -110,8 +118,8 @@ def main() -> None:
     print("=" * 60)
     print("RESULTS")
     print("=" * 60)
-    print(f"No tools (plain):  {no_tool_correct}/{n} = {no_tool_correct/n*100:.1f}%  avg latency {sum(no_tool_latency)/n:.0f}ms  FINAL-line rate: {no_tool_final_count}/{n} = {no_tool_final_count/n*100:.1f}%")
-    print(f"With tools:        {tools_correct}/{n} = {tools_correct/n*100:.1f}%  avg latency {sum(tools_latency)/n:.0f}ms  FINAL-line rate: {tools_final_count}/{n} = {tools_final_count/n*100:.1f}%")
+    print(f"No tools (plain):  {no_tool_correct}/{n} = {_safe_pct(no_tool_correct, n):.1f}%  avg latency {_safe_div(sum(no_tool_latency), n):.0f}ms  FINAL-line rate: {no_tool_final_count}/{n} = {_safe_pct(no_tool_final_count, n):.1f}%")
+    print(f"With tools:        {tools_correct}/{n} = {_safe_pct(tools_correct, n):.1f}%  avg latency {_safe_div(sum(tools_latency), n):.0f}ms  FINAL-line rate: {tools_final_count}/{n} = {_safe_pct(tools_final_count, n):.1f}%")
     print()
     print(f"Both correct:  {both_correct}")
     print(f"Both wrong:    {both_wrong}")

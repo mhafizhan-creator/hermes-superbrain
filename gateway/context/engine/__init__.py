@@ -20,6 +20,7 @@ class FreeReasoningBrain(ContextBase):
         super().__init__()
         self.provider = os.getenv("HERMES_REASONING_PROVIDER", "lmstudio").lower()
         self.tone = os.getenv("HERMES_REASONING_TONE", "direct").lower()
+        self.model = os.getenv("HERMES_SUPERBRAIN_MODEL") or "qwen3.8-4b-distill"
 
     def process(self, message: str) -> tuple[str, str]:
         """Called by Hermes gateway on every user prompt."""
@@ -64,7 +65,7 @@ class FreeReasoningBrain(ContextBase):
         if any(x in provider for x in ("deepseek",)):
             model = "deepseek/v3"
         elif any(x in provider for x in ("lmstudio",)):
-            model = os.getenv("HERMES_SUPERBRAIN_MODEL") or "gem4q4"
+            model = os.getenv("HERMES_SUPERBRAIN_MODEL") or "qwen3.8-4b-distill"
         else:
             model = "nvidia/nemotron-3.5-lightning"
 
@@ -84,7 +85,10 @@ class FreeReasoningBrain(ContextBase):
             )
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                return data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                choices = data.get("choices") or []
+                if not choices:
+                    return ""
+                return choices[0].get("message", {}).get("content", "").strip()
         except Exception as exc:
             return f"[{gate_label}] Error: {exc}"
 
@@ -102,7 +106,7 @@ class FreeReasoningBrain(ContextBase):
             answer=final_resp,
             reasoning_tokens=len(thinking_md) // 4,
             gates=["scope", "evidence", "verify", "report"],
-            model=self.model if hasattr(self, 'model') else model or os.getenv("HERMES_SUPERBRAIN_MODEL") or "gem4q4",
+            model=self.model if hasattr(self, 'model') else model or os.getenv("HERMES_SUPERBRAIN_MODEL") or "qwen3.8-4b-distill",
             provider="local",
             signature="",
             tool_calls=[],

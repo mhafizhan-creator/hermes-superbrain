@@ -12,6 +12,7 @@ Requires: pywin32 (pip install pywin32)
 
 import sys
 import os
+import subprocess
 import win32serviceutil
 import win32service
 import win32event

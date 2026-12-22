@@ -135,7 +135,7 @@ system_prompt_manager = SystemPromptManager()
 
 def get_system_prompt(prompt: str) -> tuple[str, str]:
     """Get task type and system prompt for a prompt."""
-    return system_prompt_manager.get_system_prompt(prompt)
+    return system_prompt_manager.get_system_for_prompt(prompt)
 
 def classify_task(prompt: str) -> str:
     """Classify task type from prompt."""

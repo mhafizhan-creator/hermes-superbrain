@@ -39,8 +39,7 @@ class ResultCache:
     def __init__(self, cache_dir=None, ttl_seconds=60):
         self.cache_dir = cache_dir
         self.ttl_seconds = ttl_seconds
-        if not cache_dir:
-            return
+        self.enabled = bool(cache_dir)
         if self.enabled:
             try:
                 os.makedirs(cache_dir, exist_ok=True)

@@ -71,6 +71,14 @@ def run_config(eng: ReasoningEngine, mode: str, effort: str | None, datasets: li
     return results, total_correct, total_items, total_latency, total_tokens
 
 
+def _safe_div(a: float, b: float) -> float:
+    return a / b if b else 0.0
+
+
+def _safe_pct(a: float, b: float) -> float:
+    return a / b * 100 if b else 0.0
+
+
 def main() -> None:
     eng = ReasoningEngine()
 
@@ -84,13 +92,13 @@ def main() -> None:
     sp_results, sp_correct, sp_total, sp_latency, sp_tokens = run_config(
         eng, "single_pass", None, DATASETS
     )
-    print(f"  single_pass: {sp_correct}/{sp_total} = {sp_correct/sp_total*100:.1f}%")
-    print(f"  avg latency: {sp_latency/sp_total:.0f}ms")
-    print(f"  avg reasoning tokens: {sp_tokens/sp_total:.0f}")
+    print(f"  single_pass: {sp_correct}/{sp_total} = {_safe_pct(sp_correct, sp_total):.1f}%")
+    print(f"  avg latency: {_safe_div(sp_latency, sp_total):.0f}ms")
+    print(f"  avg reasoning tokens: {_safe_div(sp_tokens, sp_total):.0f}")
     print()
     for ds in DATASETS:
         r = sp_results[ds]
-        print(f"  {ds}: {r['correct']}/{r['total']} = {r['correct']/r['total']*100:.1f}%  avg latency {r['latency_ms']/r['total']:.0f}ms")
+        print(f"  {ds}: {r['correct']}/{r['total']} = {_safe_pct(r['correct'], r['total']):.1f}%  avg latency {_safe_div(r['latency_ms'], r['total']):.0f}ms")
     print()
 
     # thinking
@@ -98,33 +106,29 @@ def main() -> None:
     th_results, th_correct, th_total, th_latency, th_tokens = run_config(
         eng, "thinking", None, DATASETS
     )
-    print(f"  thinking: {th_correct}/{th_total} = {th_correct/th_total*100:.1f}%")
-    print(f"  avg latency: {th_latency/th_total:.0f}ms")
-    print(f"  avg reasoning tokens: {th_tokens/th_total:.0f}")
-    print()
-    for ds in DATASETS:
-        r = th_results[ds]
-        print(f"  {ds}: {r['correct']}/{r['total']} = {r['correct']/r['total']*100:.1f}%  avg latency {r['latency_ms']/r['total']:.0f}ms")
+    print(f"  thinking: {th_correct}/{th_total} = {_safe_pct(th_correct, th_total):.1f}%")
+    print(f"  avg latency: {_safe_div(th_latency, th_total):.0f}ms")
+    print(f"  avg reasoning tokens: {_safe_div(th_tokens, th_total):.0f}")
     print()
 
     print("=" * 60)
     print("COMPARISON")
     print("=" * 60)
-    print(f"single_pass:  {sp_correct}/{sp_total} = {sp_correct/sp_total*100:.1f}%  avg {sp_latency/sp_total:.0f}ms  {sp_tokens/sp_total:.0f} reasoning tokens/item")
-    print(f"thinking:     {th_correct}/{th_total} = {th_correct/th_total*100:.1f}%  avg {th_latency/th_total:.0f}ms  {th_tokens/th_total:.0f} reasoning tokens/item")
+    print(f"single_pass:  {sp_correct}/{sp_total} = {_safe_pct(sp_correct, sp_total):.1f}%  avg {_safe_div(sp_latency, sp_total):.0f}ms  {_safe_div(sp_tokens, sp_total):.0f} reasoning tokens/item")
+    print(f"thinking:     {th_correct}/{th_total} = {_safe_pct(th_correct, th_total):.1f}%  avg {_safe_div(th_latency, th_total):.0f}ms  {_safe_div(th_tokens, sp_total):.0f} reasoning tokens/item")
     diff = th_correct - sp_correct
-    print(f"Difference:   {diff:+d} items ({th_correct/sp_total*100 - sp_correct/sp_total*100:+.1f}pp)")
-    print(f"Latency overhead: {th_latency/sp_latency:.1f}x")
+    print(f"Difference:   {diff:+d} items ({_safe_pct(th_correct, sp_total) - _safe_pct(sp_correct, sp_total):+.1f}pp)")
+    print(f"Latency overhead: {_safe_div(th_latency, sp_latency):.1f}x")
     print()
 
     # Per-dataset comparison
     for ds in DATASETS:
         sp = sp_results[ds]
         th = th_results[ds]
-        sp_acc = sp["correct"] / sp["total"] * 100
-        th_acc = th["correct"] / th["total"] * 100
+        sp_acc = _safe_pct(sp["correct"], sp["total"])
+        th_acc = _safe_pct(th["correct"], th["total"])
         diff_acc = th_acc - sp_acc
-        diff_lat = th["latency_ms"] / th["total"] - sp["latency_ms"] / sp["total"]
+        diff_lat = _safe_div(th["latency_ms"], th["total"]) - _safe_div(sp["latency_ms"], sp["total"])
         print(f"{ds:18s} single_pass: {sp_acc:5.1f}%  thinking: {th_acc:5.1f}%  diff: {diff_acc:+5.1f}pp  latency: {diff_lat:+.0f}ms/item")
 
 

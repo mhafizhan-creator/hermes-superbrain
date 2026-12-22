@@ -28,11 +28,15 @@ Usage:
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from superbrain.reasoning import ReasoningEngine, ReasoningResult, SelfConsistencyResult
+from tool.orchestrator import LLMClient as ToolLLMClient, Orchestrator as ToolOrchestrator
+
+logger = logging.getLogger("superbrain.escalation")
 
 # Rough USD estimates per 1K tokens (input+output blended). Estimates only —
 # override via policy.cost_per_1k_tokens with real contract rates.
@@ -48,6 +52,16 @@ DEFAULT_COST_PER_1K_TOKENS: dict[str, float] = {
     "generic": 0.002,
     "local": 0.0,
     "offline": 0.0,
+}
+
+# OpenAI-compatible cloud provider base URLs (for Orchestrator LLMClient)
+CLOUD_BASE_URLS: dict[str, str] = {
+    "nvidia": "https://integrate.api.nvidia.com/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "xai": "https://api.x.ai/v1",
+    "mistral": "https://api.mistral.ai/v1",
+    "generic": "https://api.openai.com/v1",
 }
 
 DEFAULT_HARD_TASK_KEYWORDS: tuple[str, ...] = (
@@ -76,6 +90,12 @@ class EscalationPolicy:
     local_n_samples: int = 3
     local_effort: str = "medium"
     local_temperature: float = 0.7
+    max_depth: int = 3
+
+    @property
+    def min_confidence(self) -> float:
+        """Alias for min_consistency (backward compatibility)."""
+        return self.min_consistency
 
 
 @dataclass
@@ -245,7 +265,48 @@ class EscalationRouter:
                                               "session cumulative cost cap reached")
             else:
                 self.stats["escalations"] += 1
-                # Cloud pass: single reason() call, cloud key read from env inside engine
+                # Cloud pass: use Orchestrator (decompose→solve→synthesize→verify)
+                # for OpenAI-compatible providers; plain reason() for others.
+                # If the orchestrator path fails (no network, bad key, etc.),
+                # fall back to a plain engine.reason() cloud call.
+                base_url = CLOUD_BASE_URLS.get(p.cloud_provider)
+                cloud_result = None
+                if base_url:
+                    try:
+                        cloud_client = ToolLLMClient(
+                            base_url=base_url,
+                            model=model or "cloud-model",
+                            provider=p.cloud_provider,
+                        )
+                        cloud_orch = ToolOrchestrator(
+                            base_url=base_url,
+                            model=model or "cloud-model",
+                            max_depth=p.max_depth,
+                            confidence_threshold=p.min_consistency,
+                            max_subtasks=8,
+                            cache_dir=None,
+                        )
+                        orch_out = cloud_orch.resolve(issue)
+                        self.stats["cloud"] += 1
+                        self.stats["cost_usd"] += cost
+                        return EscalatedResult(
+                            issue=issue,
+                            escalated=True,
+                            reason=decision.reason,
+                            decision_details=decision.details,
+                            local_consistency=local.consistency_score,
+                            final_answer=orch_out.get("final_answer", ""),
+                            final_provider=p.cloud_provider,
+                            final_effort=effort,
+                            n_local_samples=n_samples,
+                            estimated_cost_usd=cost,
+                            local_result=local,
+                            cloud_result=None,
+                        )
+                    except Exception as exc:
+                        logger.debug("cloud orchestrator failed (%s); falling back to plain reason()", exc)
+                # Non-OpenAI-compatible provider (Anthropic, Gemini) or orchestrator failure:
+                # plain reason() call
                 cloud = self.engine.reason(
                     issue,
                     mode="single_pass",

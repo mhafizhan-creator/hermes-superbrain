@@ -35,7 +35,7 @@ def test_imports():
     assert EFFORT_GATES["none"] == ("report",)
     assert NEON_TOKEN_POOL == 1_048_576
     assert COLLECTION == "free_reasoning_traces"
-    assert len(AGENT_PERSPECTIVES) == 3
+    assert len(AGENT_PERSPECTIVES) == 5
 
 def test_engine_creation():
     from superbrain.reasoning import ReasoningEngine
